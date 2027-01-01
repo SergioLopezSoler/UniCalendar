@@ -167,7 +167,7 @@ function construirSemilla(eventos, config, ahora = Date.now()) {
 /**
  * Tarjeta de estudio de un examen, el día antes de celebrarse.
  *
- * Solo se generan para exámenes: el feed de la UAL no trae eventos de examen,
+ * Solo se generan para exámenes: el feed del campus no trae eventos de examen,
  * así que salen de las tareas que hayas apuntado a mano. La tarjeta va sin hora
  * para que la arrastres donde quieras, y dura una hora.
  */

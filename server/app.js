@@ -10,6 +10,7 @@ const { construirSemilla, construirEstudioExamen } = require('./semilla');
 const gimnasio = require('./gimnasio');
 const { planificar, planificarSemanas, moverAlSiguiente, colocarPendientes } = require('./planificador');
 const academico = require('./academico');
+const jardin = require('./jardin');
 const { leerAssetBuffer } = require('./sea');
 
 const MIME = {
@@ -20,7 +21,6 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 /** Oculta el token de la URL iCal de Google: es un enlace privado, no hace falta
@@ -209,6 +209,8 @@ function crearServidor({ dirRaiz, dirDatos, dirPublic: dirPublicOpt, dirCache, l
       progreso: calcularProgreso(tareas, objetivos, config.asignaturas, { desde: primeraAsistencia }),
       asistencia: academico.resumenAsistencia(asistencia, eventos),
       notas: academico.evaluarTodas(academico.leerNotas(store.dir), config.asignaturas),
+      jardin: store.estado.jardin,
+      catalogoJardin: jardin.catalogo(),
       ignorados: {
         permanentes: ignorados.permanentes,
         semanas: ignorados.semanas,
@@ -400,13 +402,40 @@ function crearServidor({ dirRaiz, dirDatos, dirPublic: dirPublicOpt, dirCache, l
         return;
       }
 
+      // --- Mi jardín: liquidación semanal idempotente -----------------------
+      // Recibe las horas por semana ya calculadas por el cliente con sus
+      // registros existentes; aqui no se cuentan horas ni se crea otro registro.
+      if (ruta === '/api/jardin/sincronizar' && metodo === 'POST') {
+        const cuerpo = await leerCuerpo(req);
+        const semanas = Array.isArray(cuerpo.semanas)
+          ? cuerpo.semanas.map((s) => ({ lunes: String(s && s.lunes || ''), horas: Number(s && s.horas) || 0 }))
+          : [];
+        const actual = cuerpo.actual ? {
+          lunes: String(cuerpo.actual.lunes || ''),
+          horas: Number(cuerpo.actual.horas) || 0,
+        } : null;
+        const { jardin: estadoJardin, nuevos } = store.sincronizarJardin(semanas, actual);
+        responderJson(res, 200, { ok: true, jardin: estadoJardin, nuevos });
+        return;
+      }
+
+      if (ruta === '/api/horas-restantes' && metodo === 'GET') {
+        const hasta = url.searchParams.get('hasta') || '';
+        if (!hasta) throw new Error('Falta el parámetro "hasta" (AAAA-MM-DD)');
+        const desde = url.searchParams.get('desde') || undefined;
+        const asignaturaId = url.searchParams.get('asignaturaId') || undefined;
+        const resultado = academico.horasEstudioRestantes(store.listarTareas(), hasta, { desde, asignaturaId });
+        responderJson(res, 200, resultado);
+        return;
+      }
+
       // --- tareas ----------------------------------------------------------
       if (ruta === '/api/tareas' && metodo === 'POST') {
         const cuerpo = await leerCuerpo(req);
         // Si se pide repetir ("todas las proximas"), se crea una serie de tareas
-        // hasta la ultima clase del calendario UAL.
+        // hasta la ultima clase del calendario del campus.
         if (cuerpo.alcance === 'todas') {
-          // Hasta la ultima clase del calendario UAL (clave ISO: orden
+          // Hasta la ultima clase del calendario del campus (clave ISO: orden
           // lexicografico = orden cronologico). Sin feed, 6 meses.
           const zona = config.zona || 'Europe/Madrid';
           const claves = feeds.leerEventosGuardados(dirCache).eventos

@@ -17,14 +17,6 @@
   "engines": {
     "node": ">=18"
   },
-  "homepage": "https://github.com/SergioLopezSoler/UniCalender",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/SergioLopezSoler/UniCalender.git"
-  },
-  "bugs": {
-    "url": "https://github.com/SergioLopezSoler/UniCalender/issues"
-  },
   "keywords": [
     "calendar",
     "universidad",

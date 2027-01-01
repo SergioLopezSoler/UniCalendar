@@ -3,54 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f172a">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="mobile-web-app-capable" content="yes">
 <title>UniCalendario</title>
-<link rel="manifest" href="./manifest.webmanifest">
-<link rel="apple-touch-icon" href="./apple-touch-icon.png">
-<link rel="stylesheet" href="./styles.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&family=Silkscreen:wght@400;700&display=swap">
+<link rel="stylesheet" href="/styles.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>">
 </head>
 <body>
 
 <div class="app">
   <aside class="lateral">
-    <div class="marca">
-      <span class="marca-icono">🎓</span>
-      <div>
-        <strong>UniCalendario</strong>
-        <small id="marca-sub">Tu calendario</small>
+    <div class="lateral-nav" id="lateral-nav">
+      <div class="marca">
+        <button type="button" class="marca-logo-btn" id="btn-menu-logo" title="Mostrar u ocultar menú de vistas" aria-expanded="false">
+          <svg class="logo-uc" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <linearGradient id="uc-grad" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="var(--acento, #0ea5e9)"/>
+      <stop offset="100%" stop-color="var(--acento-2, #3b82f6)"/>
+    </linearGradient>
+    <linearGradient id="uc-shine" x1="6" y1="4" x2="26" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="5" width="34" height="32" rx="10" fill="url(#uc-grad)"/>
+  <rect x="3" y="5" width="34" height="32" rx="10" fill="url(#uc-shine)"/>
+  <rect x="11" y="2" width="3.5" height="7" rx="1.75" fill="#ffffff" fill-opacity="0.92"/>
+  <rect x="25.5" y="2" width="3.5" height="7" rx="1.75" fill="#ffffff" fill-opacity="0.92"/>
+  <rect x="7.5" y="13.5" width="25" height="19" rx="5.5" fill="#ffffff" fill-opacity="0.95"/>
+  <path d="M20 17.2l1.35 3.15 3.4.35-2.55 2.25.75 3.35L20 24.55l-2.95 1.75.75-3.35-2.55-2.25 3.4-.35L20 17.2z" fill="url(#uc-grad)"/>
+</svg>
+        </button>
+        <div class="marca-texto">
+          <strong>UniCalendario</strong>
+          <small id="marca-sub">Tu calendario</small>
+        </div>
+        <button type="button" class="btn-tema-rapido" id="btn-tema-rapido" title="Cambiar entre modo claro y oscuro" aria-label="Cambiar tema claro u oscuro">
+          <svg class="ico-sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="ico-luna" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
       </div>
+
+      <button type="button" class="menu-actual" id="menu-actual" aria-label="Abrir menú de navegación">
+        <span class="menu-actual-nombre" id="menu-actual-nombre">Calendario</span>
+        <svg class="menu-actual-flecha" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+
+      <nav class="menu" id="menu">
+        <button class="menu-item" data-vista="calendario"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span> Calendario</button>
+        <button class="menu-item" data-vista="hoy"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span> Hoy</button>
+        <button class="menu-item" data-vista="metas"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg></span> Metas</button>
+        <button class="menu-item" data-vista="tareas"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span> Asignaturas</button>
+        <button class="menu-item" data-vista="progreso"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg></span> Progreso</button>
+        <button class="menu-item" data-vista="jardin"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21v-9"/><path d="M12 12C12 7.5 15.5 4 20 4c0 4.5-3.5 8-8 8Z"/><path d="M12 14c0-3.8-3-6.8-6.8-6.8 0 3.8 3 6.8 6.8 6.8Z"/></svg></span> Jardín</button>
+        <button class="menu-item" data-vista="ajustes"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span> Ajustes</button>
+      </nav>
     </div>
 
-    <nav class="menu" id="menu">
-      <button class="menu-item" data-vista="calendario"><span>▦</span> Calendario</button>
-      <button class="menu-item" data-vista="hoy"><span>◔</span> Hoy</button>
-      <button class="menu-item" data-vista="metas"><span>◉</span> Metas</button>
-      <button class="menu-item" data-vista="tareas"><span>✓</span> Asignaturas</button>
-      <button class="menu-item" data-vista="progreso"><span>▤</span> Progreso</button>
-      <button class="menu-item" data-vista="ajustes"><span>⚙</span> Ajustes</button>
-    </nav>
-
     <div class="lateral-barrita" id="barrita-asignaturas"></div>
+    <div class="lateral-planta" id="lateral-planta"></div>
 
     <div class="lateral-pie">
       <div class="mini-progreso">
         <div class="mini-cabecera">
-          <span>Progreso global</span>
+          <span>Progreso <small id="mini-detalle">0 de 0 tareas</small></span>
           <strong id="mini-valor">0%</strong>
         </div>
         <div class="barra"><div class="barra-relleno" id="mini-barra" style="width:0%"></div></div>
-        <small id="mini-detalle">0 de 0 tareas</small>
       </div>
-      <div class="lateral-acciones">
-        <button class="btn-lateral" id="btn-buscar" title="Buscar tareas, clases y asignaturas (Ctrl+K)">⌕ Buscar</button>
-        <button class="btn-lateral" id="btn-enfoque" title="Temporizador de concentración">◷ Enfoque</button>
+      <div class="lateral-acciones-compactas">
+        <button class="btn-lateral-ico" id="btn-buscar" title="Buscar tareas, clases y asignaturas (Ctrl+K)" aria-label="Buscar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><span>Buscar</span></button>
+        <button class="btn-lateral-ico" id="btn-enfoque" title="Temporizador de concentración" aria-label="Enfoque"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 3h6"/></svg><span>Enfoque</span></button>
+        <button class="btn-lateral-ico btn-refrescar" id="btn-refrescar" title="Volver a descargar el horario y Google Calendar" aria-label="Refrescar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>Sincr.</span></button>
       </div>
-      <button class="btn-lateral" id="btn-nube" title="Sincronizar entre dispositivos (nube)">☁ Nube</button>
-      <button class="btn-lateral" id="btn-tutorial" title="Ver un tour rápido por la app">? Tutorial</button>
-      <button class="btn-refrescar" id="btn-refrescar" title="Volver a descargar el horario y Google Calendar">↻ Refrescar</button>
       <small class="estado-fuente" id="estado-fuente"></small>
     </div>
   </aside>
@@ -70,6 +97,7 @@
       <section class="vista" id="vista-metas"></section>
       <section class="vista" id="vista-tareas"></section>
       <section class="vista" id="vista-progreso"></section>
+      <section class="vista" id="vista-jardin"></section>
       <section class="vista" id="vista-ajustes"></section>
     </div>
   </main>
@@ -102,51 +130,6 @@
   </div>
 </div>
 
-
-
-<div class="modal-fondo" id="nube-fondo" hidden>
-  <div class="modal modal-pequena" role="dialog" aria-modal="true" aria-labelledby="nube-titulo">
-    <div class="modal-cabecera">
-      <h2 id="nube-titulo">Nube y sincronización</h2>
-      <button type="button" class="btn-cerrar" id="nube-cerrar" aria-label="Cerrar">×</button>
-    </div>
-    <p class="texto-suave" style="margin-top:0">Sincroniza tus datos entre dispositivos (PC/móvil) sin que el PC esté encendido. Usa Supabase (gratis). Tus datos quedan en tu cuenta.</p>
-    <label class="campo">URL de Supabase<input id="nube-url" type="url" placeholder="https://xxxx.supabase.co" autocomplete="off"></label>
-    <label class="campo">Anon key (pública)<input id="nube-key" type="password" placeholder="eyJ..." autocomplete="off"></label>
-    <div class="modal-pie" style="justify-content:flex-start;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn" id="nube-guardar-config">Guardar config</button>
-      <span id="nube-estado" class="texto-suave"></span>
-    </div>
-    <hr style="border:none;border-top:1px solid var(--borde-suave);margin:14px 0">
-    <label class="campo">Email<input id="nube-email" type="email" placeholder="tu@email.com" autocomplete="username"></label>
-    <label class="campo">Contraseña<input id="nube-pass" type="password" placeholder="Mínimo 6 caracteres" autocomplete="current-password"></label>
-    <div class="modal-pie" style="justify-content:flex-start;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn btn-primario" id="nube-login">Iniciar sesión</button>
-      <button type="button" class="btn" id="nube-registro">Crear cuenta</button>
-      <button type="button" class="btn" id="nube-logout">Cerrar sesión</button>
-      <button type="button" class="btn" id="nube-sync">Sincronizar ahora</button>
-    </div>
-    <p class="texto-suave" id="nube-info" style="margin-bottom:0"></p>
-  </div>
-</div>
-<div class="tutorial-fondo" id="tutorial-fondo" hidden>
-  <div class="tutorial-foco" id="tutorial-foco"></div>
-  <div class="tutorial-card" id="tutorial-card" role="dialog" aria-modal="true" aria-labelledby="tutorial-titulo">
-    <div class="tutorial-paso" id="tutorial-paso"></div>
-    <h2 id="tutorial-titulo"></h2>
-    <p id="tutorial-texto"></p>
-    <div class="tutorial-pie">
-      <button type="button" class="btn" id="tutorial-saltar">Saltar</button>
-      <span class="espacio"></span>
-      <button type="button" class="btn" id="tutorial-atras">Atrás</button>
-      <button type="button" class="btn btn-primario" id="tutorial-siguiente">Siguiente</button>
-    </div>
-  </div>
-</div>
-
-<script src="./store-shared.js"></script>
-<script src="./cloud.js"></script>
-<script src="./cloud-adapter.js"></script>
-<script src="./app.js"></script>
+<script src="/app.js"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { normalizarJardin, sincronizar: sincronizarJardin } = require('./jardin');
 
 const VERSION = 1;
 const NUM_BACKUPS = 10;
@@ -176,6 +177,7 @@ class Store {
     if (!Array.isArray(this.estado.miniObjetivos)) this.estado.miniObjetivos = [];
     if (!Array.isArray(this.estado.metas)) this.estado.metas = [];
     if (!Array.isArray(this.estado.tareas)) this.estado.tareas = [];
+    if (!this.estado.jardin) this.estado.jardin = normalizarJardin(null);
     completarEstado(this.estado);
     if (!this.config) this.config = null;
     this.guardar();
@@ -191,6 +193,14 @@ class Store {
   guardarConfig(config) {
     this.config = config;
     escribirAtomico(this.rutaConfig, JSON.stringify(config, null, 2));
+  }
+
+  /** Liquidacion semanal del jardín a partir de las horas que ya calculo el cliente. */
+  sincronizarJardin(semanas, actual) {
+    const resultado = sincronizarJardin(this.estado.jardin, semanas, actual);
+    this.estado.jardin = resultado.jardin;
+    this.guardar();
+    return resultado;
   }
 
   /** Copia de seguridad giratoria, como mucho una cada 30 segundos para no llenar
@@ -691,7 +701,7 @@ class Store {
   }
 
   /**
-   * Alta de una asignatura a mano. Las que vienen del feed de la UAL tambien se
+   * Alta de una asignatura a mano. Las que vienen del feed del campus tambien se
    * pueden editar y borrar desde aqui, asi que no damos por hecho de donde salio.
    */
   crearAsignatura(datos) {
@@ -1015,6 +1025,7 @@ class Store {
       miniObjetivos,
       metas,
       tareas,
+      jardin: normalizarJardin(datos.jardin),
       creado: datos.creado || new Date().toISOString(),
     };
     completarEstado(this.estado);
@@ -1105,7 +1116,7 @@ function colorValida(valor, indice = 0) {
  * Enlace de una asignatura (aula virtual, repositorio...). Solo se admiten http y
  * https: se pinta en un href y no queremos que un "javascript:" acabe ejecutandose
  * al pincharlo. Si le falta el esquema le ponemos https://, que es lo que espera
- * el 99% de la gente que escribe "moodle.ual.es".
+ * el 99% de la gente que escribe una URL de aula virtual.
  */
 function urlValida(valor) {
   const texto = String(valor || '').trim();
@@ -1187,6 +1198,7 @@ function completarEstado(estado) {
   if (!Array.isArray(estado.metas)) estado.metas = [];
   if (!Array.isArray(estado.objetivos)) estado.objetivos = [];
   if (!Array.isArray(estado.tareas)) estado.tareas = [];
+  estado.jardin = normalizarJardin(estado.jardin);
   for (const m of estado.metas) {
     if (!('categoria' in m)) m.categoria = 'otro';
     if (!('unidad' in m)) m.unidad = '';

@@ -1,7 +1,6 @@
 'use strict';
 
 const ZONA = 'Europe/Madrid';
-const VERSION_APP = '1.3.1';
 
 const estado = {
   datos: null,
@@ -28,6 +27,9 @@ const estado = {
   // la semana actual; se mantiene al cambiar de vista para no perder el punto
   // de comparacion.
   semanasAtras: 0,
+  // Rango de fechas del calculo de horas de estudio pendientes en Progreso.
+  horasDesdeFecha: '',
+  horasHastaFecha: '',
   // Temporizador de concentracion. `restante` va en segundos y `fin` es el
   // instante (ms) en el que deberia sonar si sigue corriendo.
   enfoque: {
@@ -283,16 +285,7 @@ function aviso(mensaje, tipo = '', accion = null) {
   }, accion ? 10000 : tipo === 'error' ? 6500 : 3400);
 }
 
-function modoNubeActivo() {
-  try {
-    return typeof window !== 'undefined' && window.UniCloud && window.UniCloud.signedIn();
-  } catch { return false; }
-}
-
 async function api(ruta, opciones = {}) {
-  if (modoNubeActivo() && window.UniCloudAdapter) {
-    return window.UniCloudAdapter.handle(ruta, opciones || {});
-  }
   const respuesta = await fetch(ruta, {
     headers: { 'Content-Type': 'application/json' },
     ...opciones,
@@ -303,15 +296,6 @@ async function api(ruta, opciones = {}) {
   if (!respuesta.ok) throw new Error(datos.error || `Error ${respuesta.status}`);
   return datos;
 }
-
-window.__uniAplicarEstado = (datos) => {
-  try {
-    estado.datos = datos;
-    estado.normalizado = false;
-    normalizarEstado();
-    pintar();
-  } catch (e) { console.error('sync render', e); }
-};
 
 /* --------------------------------------------------------------- selectores */
 
@@ -407,23 +391,15 @@ function idAleatorioJs() {
 
 async function cargar(silencioso = false) {
   try {
-    if (modoNubeActivo() && window.UniCloudAdapter) {
-      await window.UniCloudAdapter.init();
-    }
-    aplicarDatos(await api('/api/estado'));
+    const datos = await api('/api/estado');
+    aplicarDatos(datos);
+    await sincronizarJardin();
   } catch (error) {
-    if (!silencioso) {
-      const c = window.UniCloud;
-      if (c && c.configured() && !c.signedIn()) {
-        aviso('Nube configurada: inicia sesión en "☁ Nube" para sincronizar tus datos.', 'info');
-      } else {
-        aviso(`No se pudo cargar: ${error.message}`, 'error');
-      }
-    }
+    if (!silencioso) aviso(`No se pudo cargar: ${error.message}`, 'error');
   }
 }
 
-/** Vuelca los datos descargados en el estado y repinta la pantalla. */
+/** Carga de arranque: pide /api/estado y sincroniza el jardín. */
 async function cargarSiVale(silencioso = false) {
   await cargar(silencioso);
 }
@@ -508,12 +484,16 @@ function pintar() {
       : 'sin datos';
     const g = fuente.google;
     const extra = g && g.sinConfigurar ? ' · Google sin conectar' : g && g.ok === false ? ' · Google con error' : '';
-    et.textContent = `Universidad: ${ual.usados ?? 0} eventos · ${cuando}${extra}`;
+    et.textContent = `Horario: ${ual.usados ?? 0} eventos · ${cuando}${extra}`;
   }
 
+  document.body.classList.toggle('vista-jardin-activa', estado.vista === 'jardin');
   $$('.vista').forEach((v) => v.classList.remove('activa'));
   $(`#vista-${estado.vista}`).classList.add('activa');
   $$('.menu-item').forEach((b) => b.classList.toggle('activo', b.dataset.vista === estado.vista));
+  const nombreVista = { calendario: 'Calendario', hoy: 'Hoy', metas: 'Metas', tareas: 'Asignaturas', progreso: 'Progreso', jardin: 'Jardín', ajustes: 'Ajustes' }[estado.vista] || 'Calendario';
+  const menuActualNombre = $('#menu-actual-nombre');
+  if (menuActualNombre) menuActualNombre.textContent = nombreVista;
 
   const pintadores = {
     hoy: pintarHoy,
@@ -521,6 +501,7 @@ function pintar() {
     metas: pintarMetas,
     tareas: pintarTareas,
     progreso: pintarProgreso,
+    jardin: pintarJardin,
     ajustes: pintarAjustes,
   };
   pintadores[estado.vista]();
@@ -539,16 +520,12 @@ const TITULOS = {
   metas: ['Metas', 'Grandes metas personales y objetivos de estudio'],
   tareas: ['Asignaturas', 'Entra en una asignatura para ver y organizar sus tareas'],
   progreso: ['Progreso', 'Tareas, asistencia y notas de cada asignatura'],
+  jardin: ['Jardín', 'Tu colección de plantas, conseguidas semana a semana'],
   ajustes: ['Ajustes', 'Fuentes de datos, asignaturas y mantenimiento'],
 };
 
 function pintarCabecera() {
   const [titulo, sub] = TITULOS[estado.vista];
-  const marcaSub = $('#marca-sub');
-  if (marcaSub) {
-    const nombre = estado.datos?.config?.institucion;
-    marcaSub.textContent = nombre ? String(nombre) : 'Tu calendario';
-  }
   $('#titulo-vista').textContent = titulo;
   $('#subtitulo-vista').textContent = estado.vista === 'hoy' ? capitalizar(fmtFecha(Date.now())) : sub;
 
@@ -860,6 +837,17 @@ function pendientesBloc() {
   return (estado.datos?.miniObjetivos || []).filter((m) => !m.hecha).length;
 }
 
+/** Pequeños objetivos pendientes con fecha límite, agrupados por YYYY-MM-DD. */
+function miniObjetivosPorFecha() {
+  const porFecha = new Map();
+  for (const m of estado.datos?.miniObjetivos || []) {
+    if (m.hecha || !/^\d{4}-\d{2}-\d{2}$/.test(String(m.fecha || ''))) continue;
+    if (!porFecha.has(m.fecha)) porFecha.set(m.fecha, []);
+    porFecha.get(m.fecha).push(m);
+  }
+  return porFecha;
+}
+
 function bloqueItem(m) {
   return `<li class="${m.hecha ? 'hecha' : ''}">
     <input type="checkbox" class="bloc-caja" data-bloc-marcar="${esc(m.id)}"${m.hecha ? ' checked' : ''} title="Marca cuando lo consigas">
@@ -899,26 +887,31 @@ function htmlBloc() {
   </div>`;
 }
 
-function engancharBloc() {
-  if (!$('#bloc-panel')) return;
-  $$('#bloc-panel [data-bloc-flotar]').forEach((b) => { b.onclick = flotarBloc; });
-  $$('#bloc-panel [data-bloc-anclar]').forEach((b) => { b.onclick = anclarBloc; });
-  $$('#bloc-panel [data-bloc-cerrar]').forEach((b) => { b.onclick = cerrarBloc; });
-  $$('#bloc-panel [data-bloc-marcar]').forEach((caja) => {
+/** Enlaza las acciones de un bloque de mini objetivos (bloc o detalle del día). */
+function engancharMiniObjetivos(raiz) {
+  $$(`${raiz} [data-bloc-marcar]`).forEach((caja) => {
     caja.onchange = () => marcarMiniObjetivo(caja.dataset.blocMarcar, caja.checked);
   });
-  $$('#bloc-panel [data-bloc-fecha]').forEach((inp) => {
+  $$(`${raiz} [data-bloc-fecha]`).forEach((inp) => {
     inp.onchange = () => cambiarFechaMiniObjetivo(inp.dataset.blocFecha, inp.value);
   });
-  $$('#bloc-panel [data-bloc-editar]').forEach((b) => {
+  $$(`${raiz} [data-bloc-editar]`).forEach((b) => {
     b.onclick = () => {
       const titulo = prompt('Edita el objetivo:');
       if (titulo !== null) editarTituloMiniObjetivo(b.dataset.blocEditar, titulo);
     };
   });
-  $$('#bloc-panel [data-bloc-borrar]').forEach((b) => {
+  $$(`${raiz} [data-bloc-borrar]`).forEach((b) => {
     b.onclick = () => borrarMiniObjetivo(b.dataset.blocBorrar);
   });
+}
+
+function engancharBloc() {
+  if (!$('#bloc-panel')) return;
+  $$('#bloc-panel [data-bloc-flotar]').forEach((b) => { b.onclick = flotarBloc; });
+  $$('#bloc-panel [data-bloc-anclar]').forEach((b) => { b.onclick = anclarBloc; });
+  $$('#bloc-panel [data-bloc-cerrar]').forEach((b) => { b.onclick = cerrarBloc; });
+  engancharMiniObjetivos('#bloc-panel');
   const formulario = $('#bloc-panel .bloc-nuevo');
   if (formulario) {
     formulario.onsubmit = (ev) => {
@@ -1379,6 +1372,30 @@ function pintarCalendario() {
   pintarBarritaAsignaturas();
 }
 
+/** Minutos y desglose de todo lo programado en un día (clases, tareas, exámenes, gimnasio...). */
+function horasDelDia(clave) {
+  let minClases = 0;
+  let minGim = 0;
+  for (const ev of estado.datos.eventos) {
+    if (claveFecha(ev.inicio) !== clave) continue;
+    if (ev.asistencia && (ev.asistencia.estado === 'no' || ev.asistencia.estado === 'recuperada')) continue;
+    const min = Math.max(0, (Number(ev.fin) - Number(ev.inicio)) / 60000);
+    if (ev.fuente === 'gimnasio') minGim += min;
+    else minClases += min;
+  }
+  let minTareas = 0;
+  for (const t of estado.datos.tareas) {
+    if (t.fecha !== clave) continue;
+    minTareas += Number(t.duracionMin) || (t.hora ? 90 : 0);
+  }
+  const minutos = minClases + minTareas + minGim;
+  const partes = [];
+  if (minClases) partes.push(`clases: ${formatearHoras(minClases / 60)}`);
+  if (minTareas) partes.push(`tareas y exámenes: ${formatearHoras(minTareas / 60)}`);
+  if (minGim) partes.push(`gimnasio: ${formatearHoras(minGim / 60)}`);
+  return { minutos, horas: minutos / 60, texto: formatearHoras(minutos / 60), detalle: partes.join(' · ') };
+}
+
 /* ------------------------------------------------------------- vista mensual */
 
 function pintarMensual(barra) {
@@ -1400,6 +1417,7 @@ function pintarMensual(barra) {
     if (!tareasPorDia.has(t.fecha)) tareasPorDia.set(t.fecha, []);
     tareasPorDia.get(t.fecha).push(t);
   }
+  const objetivosPorDia = miniObjetivosPorFecha();
 
   const celdas = [];
   for (let i = 0; i < desplaz; i++) celdas.push({ fecha: null });
@@ -1458,10 +1476,14 @@ function pintarMensual(barra) {
                 : '';
               const urgente = ts.filter((t) => Number(t.prioridad) >= 4).length;
               const hayExamen = examenes.length > 0;
-              return `<button class="cal-dia ${c.fecha === hoy ? 'hoy' : ''} ${estado.diaSel === c.fecha ? 'sel' : ''} ${hayExamen ? 'con-examen' : ''} ${tintes.length ? 'con-tinte' : ''}" data-dia="${c.fecha}"${estiloTinte}>
+              const objs = objetivosPorDia.get(c.fecha) || [];
+              const totalDia = horasDelDia(c.fecha);
+              return `<button class="cal-dia ${c.fecha === hoy ? 'hoy' : ''} ${estado.diaSel === c.fecha ? 'sel' : ''} ${hayExamen ? 'con-examen' : ''} ${objs.length ? 'con-objetivo' : ''} ${tintes.length ? 'con-tinte' : ''}" data-dia="${c.fecha}"${estiloTinte}>
                 <span class="num">${c.dia}</span>
+                ${totalDia.minutos ? `<span class="horas-dia" title="${esc(totalDia.detalle)}">${esc(totalDia.texto)}</span>` : ''}
                 <span class="marca">${colores.map((col) => `<i style="background:${esc(col)}"></i>`).join('')}</span>
                 ${hayExamen ? `<span class="rotulo-examen">✎ ${esc(examenes.map(rotuloExamen).join(' · '))}</span>` : ''}
+                ${objs.length ? `<span class="rotulo-objetivo">☑ ${esc(objs.map((m) => m.titulo).join(' · '))}</span>` : ''}
                 ${urgente ? `<span class="cuenta urgente">${urgente} urgente${urgente === 1 ? '' : 's'}</span>` : ''}
                 ${evs.length ? `<span class="cuenta">${evs.length} ev</span>` : ''}
                 ${ts.length ? `<span class="cuenta pend">${ts.length} tarea${ts.length === 1 ? '' : 's'}</span>` : ''}
@@ -1509,7 +1531,7 @@ function pintarMensual(barra) {
     };
   });
   enlazarAsignaturas();
-  pintarDetalleDia(estado.diaSel || (eventosHoy.length ? hoy : null));
+  pintarDetalleDia(estado.diaSel || (eventosHoy.length || (objetivosPorDia.get(hoy) || []).length ? hoy : null));
 }
 
 /* ------------------------------------------------------------ vista semanal */
@@ -1583,6 +1605,7 @@ function pintarSemanal(barra) {
     if (!tareasPorDia.has(t.fecha)) tareasPorDia.set(t.fecha, []);
     tareasPorDia.get(t.fecha).push(t);
   }
+  const objetivosPorDia = miniObjetivosPorFecha();
 
   const franjas = [];
   for (let m = HORA_INICIO; m < HORA_FIN; m += 60) franjas.push(m);
@@ -1635,6 +1658,8 @@ function pintarSemanal(barra) {
     </div>`;
   };
 
+  const chipObjetivo = (m) => `<button class="chip-dia es-objetivo" data-mini-objetivo="${esc(m.id)}" title="${esc(`${m.titulo} · fecha límite ${m.fecha} · pincha para marcarlo conseguido`)}"><i class="objetivo-icono">☑</i>${esc(m.titulo)}</button>`;
+
   const columna = (fecha) => {
     const evs = (eventosPorDia.get(fecha) || []).slice().sort((a, b) => a.inicio - b.inicio);
     // Lo mas urgente primero; a igual hora, lo mas largo antes. Asi el bloque que
@@ -1646,6 +1671,7 @@ function pintarSemanal(barra) {
       return prioridad !== 0 ? prioridad : (b.duracionMin || 90) - (a.duracionMin || 90);
     });
     const sueltas = ts.filter((t) => !t.hora);
+    const objs = objetivosPorDia.get(fecha) || [];
     // Clases y tareas con hora compiten por el mismo hueco: se reparten juntas
     // en carriles para que ninguna tape a la otra.
     const piezas = repartirEnLanes(
@@ -1680,7 +1706,7 @@ function pintarSemanal(barra) {
     };
     return `<div class="sem-col ${fecha === hoy ? 'hoy' : ''}">
       <div class="sem-rejilla" style="height:${altoTotal}px">${celdas}${piezas.map((p) => (p.clase === 'evento' ? bloqueEvento(p.ref, p) : bloqueTarea(p.ref, p))).join('')}</div>
-      ${sueltas.length ? `<div class="sem-todo">${sueltas.map(chip).join('')}</div>` : ''}
+      ${objs.length || sueltas.length ? `<div class="sem-todo">${objs.map(chipObjetivo).join('')}${sueltas.map(chip).join('')}</div>` : ''}
     </div>`;
   };
 
@@ -1704,9 +1730,10 @@ function pintarSemanal(barra) {
         ${dias
           .map((fecha, i) => {
             const dia = fecha.split('-').map(Number)[2];
+            const totalDia = horasDelDia(fecha);
             const pendientes = (tareasPorDia.get(fecha) || []).filter((t) => !t.hecha && t.tipo !== 'examen').length;
             const alLunes = i === 6 && pendientes ? `<button class="btn-lunes" data-al-lunes="${fecha}" title="Mover las ${pendientes} tareas pendientes al lunes siguiente, respetando la hora y los descansos">→ Lunes</button>` : '';
-            return `<div class="sem-dia ${fecha === hoy ? 'hoy' : ''} ${i > 4 ? 'finde' : ''}"><strong>${DIAS_CORTOS[i]}</strong><span>${dia}</span>${pendientes ? `${alLunes}<button class="btn-descanso" data-descanso="${fecha}" title="Día de descanso: pasar las ${pendientes} tareas pendientes a la bandeja de Asignaturas">☾  descanso</button>` : ''}</div>`;
+            return `<div class="sem-dia ${fecha === hoy ? 'hoy' : ''} ${i > 4 ? 'finde' : ''}"><strong>${DIAS_CORTOS[i]}</strong><span>${dia}</span>${totalDia.minutos ? `<small class="sem-total" title="${esc(totalDia.detalle)}">${esc(totalDia.texto)}</small>` : ''}${pendientes ? `${alLunes}<button class="btn-descanso" data-descanso="${fecha}" title="Día de descanso: pasar las ${pendientes} tareas pendientes a la bandeja de Asignaturas">☾  descanso</button>` : ''}</div>`;
           })
           .join('')}
       </div>
@@ -1745,10 +1772,16 @@ function pintarSemanal(barra) {
   $$('.celda-hora').forEach((celda) => {
     celda.onclick = () => abrirModalTarea(null, { fecha: celda.dataset.fecha, hora: celda.dataset.hora });
   });
-  $$('.bloque-tarea, .chip-dia').forEach((b) => {
+  $$('.bloque-tarea, .chip-dia:not(.es-objetivo)').forEach((b) => {
     b.onclick = () => {
       const t = estado.datos.tareas.find((x) => x.id === b.dataset.tarea);
       if (t) abrirModalTarea(t);
+    };
+  });
+  $$('#vista-calendario .chip-dia.es-objetivo').forEach((b) => {
+    b.onclick = () => {
+      const m = (estado.datos.miniObjetivos || []).find((x) => x.id === b.dataset.miniObjetivo);
+      if (m) marcarMiniObjetivo(m.id, true);
     };
   });
   $$('.bloque-clase').forEach((b) => {
@@ -2145,7 +2178,7 @@ function pintarAnual(barra) {
 
   const carga = new Map();
   const sumar = (fecha, tipo) => {
-    if (!carga.has(fecha)) carga.set(fecha, { eventos: 0, tareas: 0, examen: false });
+    if (!carga.has(fecha)) carga.set(fecha, { eventos: 0, tareas: 0, examen: false, objetivos: 0 });
     if (tipo === 'examen') carga.get(fecha).examen = true;
     else carga.get(fecha)[tipo]++;
   };
@@ -2153,6 +2186,10 @@ function pintarAnual(barra) {
   for (const t of estado.datos.tareas) {
     if (!t.fecha || t.hecha) continue;
     sumar(t.fecha, t.tipo === 'examen' ? 'examen' : 'tareas');
+  }
+  for (const [fecha, objs] of miniObjetivosPorFecha()) {
+    if (!carga.has(fecha)) carga.set(fecha, { eventos: 0, tareas: 0, examen: false, objetivos: 0 });
+    carga.get(fecha).objetivos = objs.length;
   }
 
   const meses = [];
@@ -2167,10 +2204,14 @@ function pintarAnual(barra) {
     const dias = celdas
       .map((fecha) => {
         if (!fecha) return '<div></div>';
-        const c = carga.get(fecha) || { eventos: 0, tareas: 0, examen: false };
-        const peso = Math.min(4, c.eventos + c.tareas);
-        const titulo = c.examen ? `${fecha} · dia de examen` : fecha;
-        return `<div class="an-dia n${peso} ${fecha === hoy ? 'hoy' : ''} ${c.examen ? 'examen' : ''}" title="${esc(titulo)}"><span>${Number(fecha.slice(8))}</span>${c.examen ? '<b>✎</b>' : ''}</div>`;
+        const c = carga.get(fecha) || { eventos: 0, tareas: 0, examen: false, objetivos: 0 };
+        const peso = Math.min(4, c.eventos + c.tareas + c.objetivos);
+        const titulo = c.examen
+          ? `${fecha} · dia de examen`
+          : c.objetivos
+            ? `${fecha} · ${c.objetivos} pequeño${c.objetivos === 1 ? '' : 's'} objetivo${c.objetivos === 1 ? '' : 's'} con fecha límite`
+            : fecha;
+        return `<div class="an-dia n${peso} ${fecha === hoy ? 'hoy' : ''} ${c.examen ? 'examen' : ''} ${c.objetivos ? 'objetivo' : ''}" title="${esc(titulo)}"><span>${Number(fecha.slice(8))}</span>${c.examen ? '<b>✎</b>' : ''}${c.objetivos ? '<i class="an-obj">☑</i>' : ''}</div>`;
       })
       .join('');
 
@@ -2199,8 +2240,9 @@ function pintarAnual(barra) {
       <span class="chip"><i class="punto" style="background:rgba(124,156,255,.58)"></i>ocupado</span>
       <span class="chip"><i class="punto" style="background:var(--acento)"></i>muy ocupado</span>
       <span class="chip"><i class="punto" style="background:var(--mal)"></i>día de examen</span>
+      <span class="chip"><i class="punto" style="background:var(--bien)"></i>pequeño objetivo con fecha</span>
     </div>
-    <p class="pista">Cada día se tinta según lo que tiene: más intenso, más ocupado. Los exámenes salen en rojo con ✎. Pincha un mes para abrirlo.</p>
+    <p class="pista">Cada día se tinta según lo que tiene: más intenso, más ocupado. Los exámenes salen en rojo con ✎ y los pequeños objetivos con fecha en verde con ☑. Pincha un mes para abrirlo.</p>
     <p class="pista">Días de examen este año: <strong>${totalExamenes}</strong></p>
   `;
 
@@ -2226,6 +2268,7 @@ function pintarDetalleDia(clave) {
     .filter((e) => claveFecha(e.inicio) === clave)
     .sort((x, y) => x.inicio - y.inicio);
   const ts = estado.datos.tareas.filter((t) => t.fecha === clave);
+  const objs = miniObjetivosPorFecha().get(clave) || [];
   const [anio, mes, dia] = clave.split('-').map(Number);
   const mesVista = estado.mes ? estado.mes.mes : mes - 1;
   const esDomingo = new Date(Date.UTC(anio, mes - 1, dia)).getUTCDay() === 0;
@@ -2244,12 +2287,17 @@ function pintarDetalleDia(clave) {
         <h3>Tareas <small>${ts.length}</small>${ts.some((t) => !t.hecha) ? `${esDomingo ? '<button class="btn btn-mini btn-lunes" data-al-lunes-dia title="Mover las tareas pendientes al lunes siguiente">→ Lunes</button>' : ''}<button class="btn btn-mini btn-descanso" data-descanso-dia title="Día de descanso: pasar las tareas pendientes a la bandeja de Asignaturas">☾  Día de descanso</button>` : ''}</h3>
         <div class="lista-tareas">${ts.length ? ts.map((t) => filaTarea(t, { moverDia: !t.hecha })).join('') : '<div class="vacio"><span>✓</span>Sin tareas</div>'}</div>
       </div>
-    </div>`;
+    </div>
+    ${objs.length ? `<div class="tarjeta detalle-objetivos">
+      <h3>☑ Pequeños objetivos <small>${objs.length}</small></h3>
+      <ul class="bloc-lista">${objs.map(bloqueItem).join('')}</ul>
+    </div>` : ''}`;
   $('#cerrar-dia').onclick = () => {
     estado.diaSel = null;
     pintarCalendario();
   };
   engancharTareas();
+  engancharMiniObjetivos('#detalle-dia');
   const descansoDia = $('#detalle-dia [data-descanso-dia]');
   if (descansoDia) descansoDia.onclick = () => marcarDiaDescanso(clave);
   const lunesDia = $('#detalle-dia [data-al-lunes-dia]');
@@ -3655,7 +3703,7 @@ function barritaHorasAsignaturaLateral(lunes) {
   const fin = sumarDias(dia, 6);
   const visibles = idsHorasVisibles(asignaturasActivas(), estado.datos.config?.horasAsignaturas);
   const { filas, total } = horasPorAsignaturaDeSemana(estado.datos, dia, visibles);
-  const rango = `${dia.slice(8, 10)}/${dia.slice(5, 7)} – ${fin.slice(8, 10)}/${fin.slice(5, 7)}`;
+  const rango = `${dia.slice(8, 10)}/${dia.slice(5, 7)} - ${fin.slice(8, 10)}/${fin.slice(5, 7)}`;
   return `<div class="lateral-barrita-cab"><span>Horas por asignatura · ${esc(rango)}</span><strong>${formatearHoras(total)}</strong></div>
     ${
       filas.length
@@ -3665,10 +3713,36 @@ function barritaHorasAsignaturaLateral(lunes) {
     <p class="pista">Clase asistida y tareas hechas. El gimnasio no se reparte por asignatura.</p>`;
 }
 
-/** Mantiene la barrita de la lateral al día al cambiar de semana o de datos. */
 function pintarBarritaAsignaturas() {
+  const semana = semanaParaBarrita();
   const hueco = $('#barrita-asignaturas');
-  if (hueco) hueco.innerHTML = barritaHorasAsignaturaLateral(semanaParaBarrita());
+  if (hueco) hueco.innerHTML = barritaHorasAsignaturaLateral(semana);
+  const plantaHueco = $('#lateral-planta');
+  if (plantaHueco) {
+    const j = datosJardin();
+    const lunesActual = lunesDe(hoyClave());
+    const lunes = (semana && /^\d{4}-\d{2}-\d{2}$/.test(String(semana))) ? lunesDe(String(semana)) : lunesActual;
+    const guardada = (j.coleccion || []).find((p) => p.lunes === lunes);
+    let metaTxt = '';
+    if (lunes === lunesActual) {
+      const racha = Number(j.rachaActual) || 0;
+      const hSem = Number(j.actual?.horas) || 0;
+      metaTxt = racha > 0
+        ? `${racha} ${racha === 1 ? 'semana' : 'semanas'} de racha`
+        : `${formatearHoras(hSem)} / 5 h esta semana`;
+    } else if (guardada) {
+      metaTxt = `${especieJardin(guardada.especie).nombre} · ${formatearHoras(guardada.horas)}`;
+    } else {
+      metaTxt = 'Sin planta esta semana';
+    }
+    plantaHueco.innerHTML = plantaProtagonistaHoyHtml(lunes)
+      + `<span class="lateral-planta-meta">${esc(metaTxt)}</span>`;
+    plantaHueco.title = `Ver mi jardín · ${metaTxt}`;
+    plantaHueco.onclick = () => {
+      estado.vista = 'jardin';
+      pintar();
+    };
+  }
 }
 
 /**
@@ -4590,7 +4664,88 @@ function bloqueEnfoqueHtml() {
     </div>`;
 }
 
+function horasRestantesHasta(tareas, hasta, opciones = {}) {
+  const aClave = (v) => {
+    if (!v) return null;
+    const s = String(v).slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+  };
+  const limite = aClave(hasta);
+  if (!limite) return null;
+  const desde = aClave(opciones.desde) || hoyClave();
+  const excluir = new Set(opciones.excluirTipos || ['examen', 'clase']);
+  const porAsignatura = new Map();
+  let minutos = 0;
+  let total = 0;
+  let recuperaciones = 0;
+  for (const t of tareas || []) {
+    if (!t || t.hecha) continue;
+    const fecha = aClave(t.fecha);
+    if (!fecha || fecha < desde || fecha > limite) continue;
+    if (excluir.has(t.tipo)) continue;
+    const min = Number(t.duracionMin) || 0;
+    minutos += min;
+    total += 1;
+    if (t.recuperacionUid) recuperaciones += 1;
+    const k = t.asignaturaId || '';
+    if (!porAsignatura.has(k)) porAsignatura.set(k, { asignaturaId: t.asignaturaId || null, minutos: 0, tareas: 0, recuperaciones: 0 });
+    const a = porAsignatura.get(k);
+    a.minutos += min;
+    a.tareas += 1;
+    if (t.recuperacionUid) a.recuperaciones += 1;
+  }
+  const filas = [...porAsignatura.values()]
+    .map((a) => ({ ...a, horas: a.minutos / 60 }))
+    .sort((a, b) => b.minutos - a.minutos);
+  return { desde, hasta: limite, minutos, horas: minutos / 60, tareas: total, recuperaciones, filas };
+}
+
+function horasRestantesResultadoHtml(restantes, hechasPorAsig = new Map()) {
+  if (!restantes) return '<div class="vacio"><span>◷</span>Elige una fecha hasta la que quieras ver las horas pendientes.</div>';
+  const porAsig = new Map();
+  for (const [id, horas] of hechasPorAsig) porAsig.set(id, { asignaturaId: id, hechas: horas, pendientes: 0, tareas: 0 });
+  for (const f of restantes.filas) {
+    const id = f.asignaturaId;
+    if (!porAsig.has(id)) porAsig.set(id, { asignaturaId: id, hechas: 0, pendientes: 0, tareas: 0 });
+    const fila = porAsig.get(id);
+    fila.pendientes += f.horas;
+    fila.tareas += f.tareas;
+  }
+  const filas = [...porAsig.values()]
+    .map((f) => ({ ...f, total: f.hechas + f.pendientes }))
+    .filter((f) => f.hechas > 0 || f.pendientes > 0)
+    .sort((a, b) => b.total - a.total);
+  const totalHechas = filas.reduce((s, f) => s + f.hechas, 0);
+  return `<div class="rejilla tres" style="margin-bottom:12px">
+      <div class="tarjeta estadistica"><div class="cifra">${formatearHoras(totalHechas)}</div><div class="etiqueta">Ya hechas</div></div>
+      <div class="tarjeta estadistica"><div class="cifra" style="color:var(--acento)">${formatearHoras(restantes.horas)}</div><div class="etiqueta">Pendientes hasta la fecha</div></div>
+      <div class="tarjeta estadistica" title="Lo ya hecho más lo pendiente entre las fechas elegidas"><div class="cifra" style="color:var(--bien)">${formatearHoras(totalHechas + restantes.horas)}</div><div class="etiqueta">Total serían</div></div>
+    </div>
+    ${
+      filas.length
+        ? `<table class="tabla"><thead><tr><th>Asignatura</th><th class="num-col">Hechas</th><th class="num-col">Pendientes</th><th class="num-col">Total serían</th></tr></thead><tbody>
+          ${filas
+            .map((f) => {
+              const a = f.asignaturaId ? porIdAsignatura(f.asignaturaId) : null;
+              return `<tr>
+                <td><span class="chip" style="border:0;background:none;padding:0"><i class="punto" style="background:${esc(a ? a.color : '#8892b0')}"></i>${esc(a ? a.nombre : 'Sin asignatura')}</span></td>
+                <td class="num-col">${formatearHoras(f.hechas)}</td>
+                <td class="num-col">${formatearHoras(f.pendientes)}</td>
+                <td class="num-col"><strong>${formatearHoras(f.total)}</strong></td>
+              </tr>`;
+            })
+            .join('')}
+        </tbody></table>`
+        : '<div class="vacio"><span>◷</span>No hay horas ni pendientes entre esas fechas.</div>'
+    }
+    <p class="pista">«Hechas» es todo lo ya estudiado de cada asignatura (clases a las que has ido + tareas completadas); «Pendientes» cuenta las tareas con fecha entre ${esc(restantes.desde)} y ${esc(restantes.hasta)} (${restantes.tareas} sesiones, ${restantes.recuperaciones} recuperaciones; sin exámenes ni clases). «Total serían» es la suma de ambas. Cambia las fechas para actualizar el cálculo.</p>`;
+}
+
 function pintarProgreso() {
+  if (!estado.horasHastaFecha) {
+    const prox = (estado.datos?.tareas || []).filter((t) => t.tipo === 'examen' && t.fecha && t.fecha >= hoyClave()).sort((a, b) => a.fecha.localeCompare(b.fecha))[0];
+    estado.horasHastaFecha = prox ? prox.fecha : '';
+  }
   const { progreso, tareas } = estado.datos;
   const porTipo = new Map();
   for (const t of tareas) {
@@ -4647,6 +4802,8 @@ function pintarProgreso() {
   const constancia = constanciaEstudio(estado.datos, { dias: 98 });
   const carga = cargaSemanal(estado.datos);
   const cuatri = progreso.cuatrimestre || { ...progreso.global, nombre: 'Este cuatri' };
+  const hechasPorAsig = new Map(hs.porAsignatura.map((f) => [f.asignaturaId, f.total]));
+  const restantes = horasRestantesHasta(tareas, estado.horasHastaFecha, { desde: estado.horasDesdeFecha });
 
   $('#vista-progreso').innerHTML = `
     <div class="panel-progreso" data-panel-progreso="resumen">
@@ -4676,6 +4833,17 @@ function pintarProgreso() {
         ${hayRitmo ? `${ritmoTareasHtml(ritmoT)}` : '<div class="vacio"><span>∑</span>Todavía no hay tareas creadas o completadas que analizar.</div>'}
         ${importada ? `<p class="pista">La semana del ${esc(importada.lunes.slice(8, 10))}/${esc(importada.lunes.slice(5, 7))} (${importada.creadas} tareas de golpe al importar) no entra en la gráfica: distorsionaba la escala.</p>` : ''}
         <p class="pista">La barra gris son las tareas que has creado esa semana y la de color, las que has completado. Si la gris es siempre más larga que la de color, la lista de pendientes te está creciendo.</p>
+      </div>
+    </div>
+
+    <div class="seccion">
+      <h2>Horas restantes <small>estudio pendiente hasta la fecha que elijas</small></h2>
+      <div class="tarjeta" style="padding:14px 19px">
+        <div class="campo-fila">
+          <div class="campo" style="margin-bottom:12px"><label for="horas-desde-fecha">Desde</label><input id="horas-desde-fecha" type="date" value="${esc(estado.horasDesdeFecha || hoyClave())}"></div>
+          <div class="campo" style="margin-bottom:12px"><label for="horas-hasta-fecha">Hasta</label><input id="horas-hasta-fecha" type="date" value="${esc(estado.horasHastaFecha)}"></div>
+        </div>
+        <div id="horas-restantes-resultado">${horasRestantesResultadoHtml(restantes, hechasPorAsig)}</div>
       </div>
     </div>
 
@@ -4966,6 +5134,25 @@ function pintarProgreso() {
       elegirParteHoras(b.dataset.parteAsig);
       pintarProgreso();
     };
+  });
+
+  const repintarHorasRestantes = () => {
+    const desde = $('#horas-desde-fecha')?.value || '';
+    const hasta = $('#horas-hasta-fecha')?.value || '';
+    estado.horasDesdeFecha = desde;
+    estado.horasHastaFecha = hasta;
+    const destino = $('#horas-restantes-resultado');
+    if (destino) destino.innerHTML = horasRestantesResultadoHtml(
+      horasRestantesHasta(estado.datos.tareas, hasta, { desde }),
+      hechasPorAsig,
+    );
+  };
+  ['#horas-hasta-fecha', '#horas-desde-fecha'].forEach((sel) => {
+    const input = $(sel);
+    if (input) {
+      input.oninput = repintarHorasRestantes;
+      input.onchange = repintarHorasRestantes;
+    }
   });
 }
 
@@ -5273,46 +5460,62 @@ function temaActual() {
   }
 }
 
+function aplicarPaleta(paleta) {
+  const validas = ['nordico', 'bosque', 'lavanda', 'obsidiana'];
+  const valor = validas.includes(paleta) ? paleta : 'nordico';
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.paleta = valor;
+  }
+  return valor;
+}
+
+function paletaActual() {
+  try {
+    return localStorage.getItem('uni-paleta') || 'nordico';
+  } catch {
+    return 'nordico';
+  }
+}
+
 function aplicarTemaInicial() {
   aplicarTema(temaActual());
+  aplicarPaleta(paletaActual());
 }
 
 function pintarAjustes() {
   const c = estado.datos.config;
   const fuentes = estado.datos.fuentes || {};
   const tema = temaActual();
+  const paleta = paletaActual();
+  const paletas = [
+    { id: 'nordico', nombre: 'Azul Nórdico', color: '#0ea5e9' },
+    { id: 'bosque', nombre: 'Bosque Zen', color: '#10b981' },
+    { id: 'lavanda', nombre: 'Lavanda Estudio', color: '#8b5cf6' },
+    { id: 'obsidiana', nombre: 'Obsidiana Cálida', color: '#f59e0b' },
+  ];
 
   $('#vista-ajustes').innerHTML = `
-    ${
-      asignaturas().length === 0
-        ? `<div class="seccion">
-      <h2>Primeros pasos</h2>
-      <div class="caja-info">
-        <strong>Tu calendario está vacío.</strong> Empieza creando tus asignaturas; después puedes pegar una URL de horario iCal si quieres importar las clases automáticamente. Todo se guarda en este equipo.
-        <div style="display:flex;gap:9px;flex-wrap:wrap;margin-top:12px">
-          <button class="btn btn-primario" id="primeros-pasos-asig">+ Crear mi primera asignatura</button>
-        </div>
-      </div>
-    </div>`
-        : ''
-    }
-
     <div class="seccion">
       <h2>Apariencia</h2>
       <div class="tarjeta">
         <div class="campo">
-          <label>Tema</label>
+          <label>Modo</label>
           <div style="display:flex;gap:9px;flex-wrap:wrap">
-            <button class="btn ${tema === 'claro' ? 'btn-primario' : ''}" data-tema-cambiar="claro">Claro (glassmorfismo)</button>
-            <button class="btn ${tema === 'oscuro' ? 'btn-primario' : ''}" data-tema-cambiar="oscuro">Oscuro (neumórfico)</button>
+            <button class="btn ${tema === 'claro' ? 'btn-primario' : ''}" data-tema-cambiar="claro">Claro</button>
+            <button class="btn ${tema === 'oscuro' ? 'btn-primario' : ''}" data-tema-cambiar="oscuro">Oscuro</button>
           </div>
-          <p class="pista">Se guarda en este dispositivo y se aplica al instante.</p>
         </div>
-        <div class="campo">
-          <label for="nombre-calendario">Nombre de tu calendario</label>
-          <input type="text" id="nombre-calendario" maxlength="60" value="${esc(c.institucion || '')}" placeholder="Tu calendario">
-          <p class="pista">Aparece debajo del 🎓 en la barra lateral. Se guarda y se sincroniza si usas la nube.</p>
-          <button class="btn btn-primario" id="guardar-nombre">Guardar nombre</button>
+        <div class="campo" style="margin-bottom:0">
+          <label>Paleta de color</label>
+          <div class="paletas-grid">
+            ${paletas.map((p) => `
+              <button type="button" class="btn btn-paleta ${paleta === p.id ? 'btn-primario' : ''}" data-paleta-cambiar="${p.id}">
+                <span class="paleta-muestra" style="background:${p.color}"></span>
+                ${esc(p.nombre)}
+              </button>
+            `).join('')}
+          </div>
+          <p class="pista">Se guarda en este dispositivo y se aplica al instante en todas las vistas.</p>
         </div>
       </div>
     </div>
@@ -5333,22 +5536,10 @@ function pintarAjustes() {
     <div class="seccion">
       <h2>Fuentes de datos</h2>
       <div class="caja-info" style="margin-bottom:15px">
-        ${
-          fuentes.ual?.sinConfigurar
-            ? `<strong>Horario del centro (opcional)</strong> — sin configurar. Si tu universidad publica un iCal público, pégalo más abajo; si no, puedes crear las clases a mano. Estado: <span style="color:var(--bien)">sin configurar</span>.`
-            : `<strong>Horario del centro</strong> — público, sin contraseña (por ejemplo <code>https://mi-universidad.es/horario.ics</code>). Se filtran las ${asignaturas().length} asignaturas que has marcado. Estado:
-        ${fuentes.ual?.ok ? `<span style="color:var(--bien)">correcto (${fuentes.ual.usados} eventos)</span>` : `<span style="color:var(--aviso)">${esc(fuentes.ual?.error || 'sin datos')}</span>`}.`
-        }
-      </div>
-
-      <div class="tarjeta">
-        <h3>Horario de tu universidad <small>${c.ualUrl ? 'conectado' : 'sin configurar'}</small></h3>
-        <div class="campo">
-          <label for="url-universidad">URL pública del iCal (solo lectura)</label>
-          <input type="text" id="url-universidad" value="${esc(c.ualUrl || '')}" placeholder="https://mi-universidad.es/horario.ics">
-          <p class="pista">Pega el enlace iCal público que publica tu centro. Las clases se filtran por tus asignaturas activas. Si no tienes, créalas a mano.</p>
-        </div>
-        <button class="btn btn-primario" id="guardar-url-universidad">Guardar y recargar</button>
+        <strong>Horario del campus</strong> — público, sin contraseña. Se descarga de
+        tu URL iCal y se filtran las
+        ${asignaturas().length} asignaturas que has marcado. Estado:
+        ${fuentes.ual?.ok ? `<span style="color:var(--bien)">correcto (${fuentes.ual.usados} eventos)</span>` : `<span style="color:var(--aviso)">${esc(fuentes.ual?.error || 'sin datos')}</span>`}.
       </div>
 
       <div class="tarjeta">
@@ -5406,7 +5597,7 @@ function pintarAjustes() {
           <div class="campo">
             <label for="refresco">Actualizar el horario cada X minutos</label>
             <input type="text" id="refresco" value="${esc(c.refrescoMinutos)}" inputmode="numeric">
-            <p class="pista">Mínimo 5. Con 30 va bien: tu universidad publica los cambios con pocas horas de margen.</p>
+            <p class="pista">Mínimo 5. Con 30 va bien: el horario suele actualizarse con pocas horas de margen.</p>
           </div>
           <button class="btn btn-primario" id="guardar-comportamiento">Guardar</button>
         </div>
@@ -5449,7 +5640,7 @@ function pintarAjustes() {
       <div class="tarjeta">
         <p class="pista" style="margin-top:0">
           Pincha cualquier clase del calendario y puedes esconderla: <strong>para siempre</strong> o <strong>solo esta semana</strong>.
-          No se borra nada de Google ni de tu universidad, simplemente deja de salir aquí.
+          No se borra nada de Google ni del horario del campus, simplemente deja de salir aquí.
         </p>
         <div id="lista-ignorados"></div>
       </div>
@@ -5462,15 +5653,10 @@ function pintarAjustes() {
         del curso, así que no ve tareas, notas ni foros. Si consigues el enlace iCal de un curso en Moodle
         (Calendario → Exportar → iCalendar) se puede añadir como fuente más.
         <br><br>
-        <strong>Los exámenes y entregas no están.</strong> El feed de tu universidad solo trae clases: no contiene
+        <strong>Los exámenes y entregas no están.</strong> El feed del campus solo trae clases: no contiene
         ningún evento de examen ni de entrega del curso 26-27. Añádelos tú como tareas de tipo
         "Examen" o "Entrega" en cuanto tengas las fechas, o dime cuáles son y los creo.
       </div>
-    </div>
-
-    <div class="seccion">
-      <h2>Acerca de</h2>
-      <div class="caja-info">UniCalendario v${VERSION_APP} · local por defecto · sincronización opcional con Supabase.</div>
     </div>`;
 
   $('#guardar-ical').onclick = async () => {
@@ -5481,34 +5667,12 @@ function pintarAjustes() {
     }
     try {
       await mutar('/api/config', 'PUT', { googleIcalUrl: valor });
-      if (!modoNubeActivo()) await api('/api/refrescar', { method: 'POST' });
+      await api('/api/refrescar', { method: 'POST' });
       await cargar(true);
       aviso('Google Calendar actualizado', 'bien');
     } catch {
       /* mutar ya avisa */
     }
-  };
-
-  $('#guardar-url-universidad').onclick = async () => {
-    const valor = $('#url-universidad').value.trim();
-    if (valor && !/^https?:\/\//i.test(valor)) {
-      aviso('Esa no parece una URL. Debe empezar por https://', 'error');
-      return;
-    }
-    try {
-      await mutar('/api/config', 'PUT', { ualUrl: valor });
-      if (!modoNubeActivo()) await api('/api/refrescar', { method: 'POST' });
-      await cargar(true);
-      aviso('Horario de tu universidad actualizado', 'bien');
-    } catch {
-      /* mutar ya avisa */
-    }
-  };
-
-  $('#guardar-nombre').onclick = async () => {
-    const valor = $('#nombre-calendario').value.trim();
-    await mutar('/api/config', 'PUT', { institucion: valor }, 'Nombre guardado');
-    pintarCabecera();
   };
 
   $$('[data-asig]').forEach((c) => {
@@ -5534,9 +5698,19 @@ function pintarAjustes() {
       pintarAjustes();
     };
   });
+  $$('[data-paleta-cambiar]').forEach((b) => {
+    b.onclick = () => {
+      const valor = aplicarPaleta(b.dataset.paletaCambiar);
+      try {
+        localStorage.setItem('uni-paleta', valor);
+      } catch {
+        /* sin almacenamiento */
+      }
+      pintarAjustes();
+    };
+  });
 
   $('#nueva-asignatura').onclick = () => abrirModalAsignatura(null);
-  if ($('#primeros-pasos-asig')) $('#primeros-pasos-asig').onclick = () => abrirModalAsignatura(null);
 
   $('#guardar-comportamiento').onclick = async () => {
     const minutos = Number($('#refresco').value);
@@ -6063,14 +6237,14 @@ function abrirModalAsignatura(a) {
         <div class="campo">
           <label for="a-tipo">Tipo de asignatura</label>
           <select id="a-tipo" name="tipo">
-            <option value="campus" ${!a || a.tipo !== 'externa' ? 'selected' : ''}>Del campus (tu universidad) · tiene clases en el horario</option>
+            <option value="campus" ${!a || a.tipo !== 'externa' ? 'selected' : ''}>Del campus · tiene clases en el horario</option>
             <option value="externa" ${a && a.tipo === 'externa' ? 'selected' : ''}>Externa · no tiene clases, solo tareas y notas</option>
           </select>
-          <p class="pista">${a && a.tipo === 'externa' ? 'No tiene clases en el feed de tu universidad, asi que no genera ni repite tareas ni repasos automaticamente.' : 'Si eliges "Externa", ponle un enlace para entrar a su aula virtual desde aqui.'}</p>
+          <p class="pista">${a && a.tipo === 'externa' ? 'No tiene clases en el feed del campus, asi que no genera ni repite tareas ni repasos automaticamente.' : 'Si eliges "Externa", ponle un enlace para entrar a su aula virtual desde aqui.'}</p>
         </div>
         <div class="campo">
           <label for="a-enlace">Enlace <small>(aula virtual, repositorio...)</small></label>
-          <input type="url" id="a-enlace" name="enlace" value="${esc(a ? a.enlace || '' : '')}" placeholder="https://moodle.tu-universidad.es/…">
+          <input type="url" id="a-enlace" name="enlace" value="${esc(a ? a.enlace || '' : '')}" placeholder="https://aula-virtual.ejemplo.edu/…">
           <p class="pista">Opcional. Pinchar el enlace de la tarjeta de la asignatura lo abrira en el navegador.</p>
         </div>
       </div>
@@ -6174,7 +6348,7 @@ async function borrarAsignatura(a) {
         <li>Sus tareas <strong>automáticas</strong> se borran (puedes regenerarlas luego desde la semilla).</li>
         <li>Las tareas tuyas <strong>se conservan</strong> y se quedan sin asignatura${pendientes ? ` · ${pendientes} sin hacer` : ''}.</li>
         <li>Sus objetivos se quedan sin asignatura.</li>
-        <li>Las clases que vienen del feed de tu universidad dejarán de mostrarse.</li>
+        <li>Las clases que vienen del feed del campus dejarán de mostrarse.</li>
       </ul>`,
     boton: 'Sí, borrar para siempre',
   });
@@ -6237,7 +6411,7 @@ function abrirModalTarea(t, prefill = {}) {
           <label><input type="radio" name="alcance" value="esta" checked> Solo esta semana</label>
           <label><input type="radio" name="alcance" value="todas"> Todas las próximas (hasta fin de curso)</label>
         </div>
-        <p class="pista">Las tareas repetidas se crean una por semana, mismo día y hora, hasta la última clase del calendario de tu universidad. Cada una se puede editar o borrar por separado; hay un botón para quitar las siguientes.</p>
+        <p class="pista">Las tareas repetidas se crean una por semana, mismo día y hora, hasta la última clase del calendario. Cada una se puede editar o borrar por separado; hay un botón para quitar las siguientes.</p>
       </div>
       ` : t.serieId ? `
       <div class="campo">
@@ -6533,7 +6707,7 @@ function abrirModalClase(ev) {
         <button type="button" class="btn-bloque" data-ignorar="siempre">Para siempre</button>
         <button type="button" class="btn-bloque" data-ignorar="semana">Solo esta semana</button>
       </div>
-      <p class="pista">No se borra de Google ni de tu universidad: simplemente deja de salir en esta app. Puedes devolverlo desde Ajustes.</p>
+      <p class="pista">No se borra de Google ni del horario del campus: simplemente deja de salir en esta app. Puedes devolverlo desde Ajustes.</p>
     `,
     alEnviar: async () => {
       cerrarModal();
@@ -6694,7 +6868,7 @@ function comandosDisponibles() {
     { icono: '▤', etiqueta: 'Ir a Progreso', detalle: 'Horas, notas, racha y constancia', accion: () => { estado.vista = 'progreso'; pintar(); } },
     { icono: '⚙', etiqueta: 'Ir a Ajustes', detalle: 'Tema, fuentes y mantenimiento', accion: () => { estado.vista = 'ajustes'; pintar(); } },
     { icono: '◷', etiqueta: 'Abrir modo enfoque', detalle: 'Temporizador de concentración', accion: abrirEnfoque },
-    { icono: '↻', etiqueta: 'Refrescar horario', detalle: 'Volver a descargar tu universidad y Google', accion: () => { const b = $('#btn-refrescar'); if (b) b.click(); } },
+    { icono: '↻', etiqueta: 'Refrescar horario', detalle: 'Volver a descargar el horario y Google', accion: () => { const b = $('#btn-refrescar'); if (b) b.click(); } },
   ];
   acciones.push(
     { icono: '+', etiqueta: 'Nueva tarea', detalle: 'Apuntar algo para hoy o para otro día', accion: () => abrirModalTarea(null) },
@@ -6899,12 +7073,1158 @@ function manejarAtajos(ev) {
   }
 }
 
+/* ------------------------------------------------------------- Mi jardín */
+
+const JARDIN_HORAS_MIN = 5;
+const JARDIN_ORIGEN_LUNES = '2000-01-03';
+const NOMBRES_FASE_JARDIN = {
+  semilla: 'Semilla',
+  brote: 'Brote',
+  pequena: 'Planta pequeña',
+  desarrollada: 'Planta desarrollada',
+  florecida: 'Planta completamente florecida',
+};
+const MACETAS_JARDIN = {
+  terracota: { forma: 'clasica', base: '#c8865a', borde: '#e0a878', luz: '#d99a6c', adorno: '#a46542' },
+  esmaltada: { forma: 'esmaltada', base: '#8ecae6', borde: '#cdeef9', luz: '#b5e2f2', adorno: '#5fa8d3' },
+  cuadrada: { forma: 'cuadrada', base: '#e8c4a0', borde: '#f7dfc6', luz: '#f2d4b6', adorno: '#c59b76' },
+  clasica: { forma: 'clasica', base: '#d69a78', borde: '#f0c4a8', luz: '#e4b294', adorno: '#b37657' },
+  redonda: { forma: 'redonda', base: '#f2b8c6', borde: '#ffd9e2', luz: '#f9cdd7', adorno: '#d98fa3' },
+  alta: { forma: 'alta', base: '#b7c9a8', borde: '#d8e6cc', luz: '#cad9bc', adorno: '#8fa67c' },
+  cristal: { forma: 'cristal', base: '#b8d8ea', borde: '#e2f3fb', luz: '#d1e9f5', adorno: '#8fb8d4' },
+};
+let jardinSincronizando = false;
+
+function datosJardin() {
+  return estado.datos?.jardin || {
+    coleccion: [],
+    semanasLiquidadas: [],
+    rachaActual: 0,
+    mejorRacha: 0,
+    recordHorasSemana: 0,
+    totalHoras: 0,
+    logros: [],
+    actual: null,
+  };
+}
+
+function catalogoJardin() {
+  return estado.datos?.catalogoJardin || [];
+}
+
+function especieJardin(id) {
+  return catalogoJardin().find((e) => e.id === id) || {
+    id: 'margarita',
+    nombre: 'Margarita',
+    descripcion: 'Pétalos blancos como la luz de la mañana.',
+    categoria: 'base',
+    forma: 'radial',
+    paleta: { tallo: '#4d9a52', hoja: '#6fc46b', hojaClara: '#9be08a', petalo: '#fffaf0', petalo2: '#e9f0ff', centro: '#fbbf24', acento: '#fde68a' },
+  };
+}
+
+/** Especie base que le toca a una semana, en rotación sobre el catálogo base. */
+function especieBaseJardin(lunes) {
+  const base = catalogoJardin().filter((e) => e.categoria === 'base');
+  if (!base.length || !/^\d{4}-\d{2}-\d{2}$/.test(String(lunes || ''))) return especieJardin('margarita');
+  const [a, m, d] = lunes.split('-').map(Number);
+  const [oa, om, od] = JARDIN_ORIGEN_LUNES.split('-').map(Number);
+  const idx = Math.round((Date.UTC(a, m - 1, d) - Date.UTC(oa, om - 1, od)) / 604800000);
+  return base[((idx % base.length) + base.length) % base.length];
+}
+
+function faseJardin(horas) {
+  const h = Math.max(0, Number(horas) || 0);
+  if (h < 0.5) return 'semilla';
+  if (h < 2) return 'brote';
+  if (h < 3.5) return 'pequena';
+  if (h < JARDIN_HORAS_MIN) return 'desarrollada';
+  return 'florecida';
+}
+
+function floracionJardin(horas) {
+  const h = Math.max(0, Number(horas) || 0);
+  if (h < 10) return 0;
+  if (h < 20) return 1;
+  if (h < 35) return 2;
+  if (h < 50) return 3;
+  return 4;
+}
+
+/** Días seguidos sin aportes de estudio dentro de la semana en curso. */
+function diasSinAportesJardin(datos) {
+  const lunes = lunesDe(hoyClave());
+  const hoy = hoyClave();
+  const conHoras = new Set();
+  for (const a of aportesDeEstudio(datos)) {
+    if (a.clave && a.clave >= lunes && a.clave <= hoy) conHoras.add(a.clave);
+  }
+  let dias = 0;
+  let dia = hoy;
+  while (dia >= lunes && !conHoras.has(dia)) {
+    dias++;
+    dia = sumarDias(dia, -1);
+  }
+  return dias;
+}
+
+/** 0 = vigorosa, 1 = empieza a marchitarse, 2 = ha perdido hojas (siempre recuperable). */
+function marchitamientoJardin() {
+  const dias = diasSinAportesJardin(estado.datos);
+  if (dias >= 4) return 2;
+  if (dias >= 2) return 1;
+  return 0;
+}
+
+/**
+ * Todas las semanas con registros desde la mas antigua hasta la actual, para
+ * recuperar del historial cualquier planta conseguida en semanas pasadas.
+ * Las horas salen de horasPorSemana(), la misma fuente que el resto de la app.
+ */
+function semanasParaJardin(datos) {
+  const lunesActual = lunesDe(hoyClave());
+  let masAntigua = lunesActual;
+  for (const a of aportesDeEstudio(datos)) {
+    if (a.clave && a.clave < masAntigua) masAntigua = lunesDe(a.clave);
+  }
+  const inicio = Date.parse(`${lunesActual}T00:00:00Z`);
+  const antigua = Date.parse(`${masAntigua}T00:00:00Z`);
+  const total = Math.min(520, Math.max(1, Math.round((inicio - antigua) / 604800000) + 1));
+  return horasPorSemana(datos, { semanas: total });
+}
+
+/**
+ * Nota al servidor las horas que ya calculó horasPorSemana() para que liquide
+ * las semanas cerradas y guarde la colección. La liquidación es idempotente.
+ */
+async function sincronizarJardin() {
+  if (!estado.datos || jardinSincronizando) return;
+  jardinSincronizando = true;
+  try {
+    const filas = semanasParaJardin(estado.datos);
+    const lunesActual = lunesDe(hoyClave());
+    const actual = filas.find((f) => f.lunes === lunesActual) || { lunes: lunesActual, horas: 0 };
+    const semanas = filas.filter((f) => f.lunes < lunesActual).map((f) => ({ lunes: f.lunes, horas: f.horas }));
+    const respuesta = await api('/api/jardin/sincronizar', { method: 'POST', cuerpo: { semanas, actual } });
+    if (respuesta && respuesta.jardin) {
+      estado.datos.jardin = respuesta.jardin;
+      pintar();
+      if (Array.isArray(respuesta.nuevos) && respuesta.nuevos.length) {
+        const nueva = respuesta.nuevos[respuesta.nuevos.length - 1];
+        aviso(`¡Nueva planta en tu jardín: ${nueva.nombre}!`, 'bien');
+      }
+    }
+  } catch {
+    // El jardín se reintenta al siguiente refresco; nunca bloquea el resto de la app.
+  } finally {
+    jardinSincronizando = false;
+  }
+}
+
+/* --- sprites pixel art --------------------------------------------------- */
+
+function px(x, y, w, h, color) {
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}"/>`;
+}
+
+/** Macetero pixel art con silueta y colores propios de cada especie. */
+function macetaJardinSvg(maceta) {
+  const m = (typeof maceta === 'object' && maceta) || MACETAS_JARDIN[maceta] || MACETAS_JARDIN.terracota;
+  const { base, borde, luz, adorno } = m;
+  switch (m.forma || 'clasica') {
+    case 'esmaltada':
+      return [
+        px(12, 50, 40, 6, borde), px(16, 56, 32, 20, base),
+        px(16, 64, 32, 4, borde), px(20, 56, 4, 20, luz),
+        px(16, 72, 32, 4, adorno), px(20, 76, 24, 4, adorno),
+      ].join('');
+    case 'cuadrada':
+      return [
+        px(12, 52, 40, 6, borde), px(14, 58, 36, 18, base),
+        px(18, 58, 4, 18, luz), px(44, 58, 6, 18, adorno),
+        px(14, 76, 36, 4, adorno),
+      ].join('');
+    case 'redonda':
+      return [
+        px(14, 52, 36, 6, borde), px(12, 58, 40, 12, base),
+        px(16, 70, 32, 6, base), px(16, 60, 4, 10, luz),
+        px(20, 76, 24, 4, adorno),
+      ].join('');
+    case 'alta':
+      return [
+        px(16, 48, 32, 6, borde), px(18, 54, 28, 22, base),
+        px(22, 56, 4, 18, luz), px(18, 66, 28, 4, adorno),
+        px(20, 76, 24, 4, adorno),
+      ].join('');
+    case 'cristal':
+      return [
+        px(14, 50, 36, 4, borde), px(16, 54, 32, 20, base),
+        px(20, 56, 4, 16, borde), px(40, 56, 4, 16, borde),
+        px(20, 68, 8, 4, adorno), px(32, 70, 8, 4, adorno),
+        px(20, 74, 24, 4, adorno),
+      ].join('');
+    case 'clasica':
+    default:
+      return [
+        px(12, 52, 40, 6, borde), px(14, 58, 36, 4, luz),
+        px(16, 62, 32, 12, base), px(20, 62, 4, 12, luz),
+        px(20, 74, 24, 4, adorno),
+      ].join('');
+  }
+}
+
+function talloJardinSvg(topeY, color, inclinacion) {
+  const tramos = [];
+  for (let y = 54; y > topeY; y -= 4) {
+    const x = 30 + Math.round(inclinacion * ((54 - y) / 12));
+    tramos.push(px(x, y - 4, 4, 4, color));
+  }
+  return { svg: tramos.join(''), xTope: 30 + Math.round(inclinacion * ((54 - topeY) / 12)) };
+}
+
+/** Hojas con silueta distinta según la especie (no solo cambio de color). */
+function hojaJardinSvg(x, y, p, lado, seca, tipo) {
+  const c1 = seca ? '#a6ad82' : p.hoja;
+  const c2 = seca ? '#c2c69e' : p.hojaClara;
+  const izq = lado < 0;
+  const b = izq ? x - 12 : x + 4; // base de la hoja
+  const B = (dx, dy, w, h, c) => px(izq ? x - 4 - dx : x + dx, y + dy, w, h, c);
+  switch (tipo) {
+    case 'larga':
+      return B(0, -16, 4, 20, c1) + B(izq ? 4 : -4, -8, 4, 12, c2);
+    case 'aserrada':
+      return B(0, -4, 8, 4, c1) + B(4, 0, 8, 4, c1) + B(0, 4, 4, 4, c2) + B(8, -8, 4, 4, c2);
+    case 'aguja':
+      return B(0, -8, 4, 12, c1) + B(4, -4, 4, 8, c2) + B(8, 0, 4, 4, c1);
+    case 'helecho':
+      return B(0, -4, 4, 12, c1) + B(4, -8, 4, 4, c2) + B(8, -4, 4, 4, c1) + B(4, 4, 4, 4, c2);
+    case 'corazon':
+      return B(0, -4, 12, 8, c1) + B(4, 4, 4, 4, c1) + B(4, -4, 4, 4, c2);
+    case 'palma':
+      return B(0, -12, 12, 16, c1) + B(4, -8, 4, 4, c2) + B(12, -8, 4, 4, c1) + B(4, 0, 4, 4, c2);
+    case 'suculenta':
+      return B(0, -4, 8, 12, c1) + B(4, -8, 4, 4, c2);
+    case 'oval':
+      return B(0, -4, 12, 8, c1) + B(4, -4, 4, 4, c2);
+    case 'redonda':
+    default:
+      return B(0, -4, 8, 8, c1) + B(4, -4, 4, 4, c2);
+  }
+}
+
+/** Pétalo pequeño de relleno para las flores secundarias y detalles. */
+function florecillaJardinSvg(x, y, p) {
+  return [
+    px(x, y - 4, 4, 4, p.petalo),
+    px(x - 4, y, 4, 4, p.petalo2),
+    px(x + 4, y, 4, 4, p.petalo2),
+    px(x, y + 4, 4, 4, p.petalo),
+    px(x, y, 4, 4, p.centro),
+  ].join('');
+}
+
+/** Dibuja la flor principal con la silueta propia de cada forma de especie. */
+function florJardinSvg(forma, p, cx, cy) {
+  const a = p.petalo;
+  const b = p.petalo2;
+  const c = p.centro;
+  const d = p.acento;
+  switch (forma) {
+    case 'copa': // tulipán, petunia: tres puntas arriba y copa cerrada abajo
+      return [
+        px(cx - 12, cy - 16, 8, 8, b), px(cx - 4, cy - 20, 8, 12, a), px(cx + 4, cy - 16, 8, 8, b),
+        px(cx - 12, cy - 8, 24, 12, a), px(cx - 4, cy - 8, 8, 12, b),
+        px(cx - 8, cy + 4, 16, 4, b), px(cx - 4, cy - 4, 8, 4, d),
+      ].join('');
+    case 'girasol': // corona ancha de pétalos y disco grande con semillas
+      return [
+        px(cx - 4, cy - 24, 8, 8, a), px(cx - 4, cy + 16, 8, 8, a),
+        px(cx - 24, cy - 4, 8, 8, a), px(cx + 16, cy - 4, 8, 8, a),
+        px(cx - 20, cy - 16, 8, 8, b), px(cx + 12, cy - 16, 8, 8, b),
+        px(cx - 20, cy + 8, 8, 8, b), px(cx + 12, cy + 8, 8, 8, b),
+        px(cx - 12, cy - 12, 24, 24, b), px(cx - 8, cy - 8, 16, 16, c),
+        px(cx - 4, cy - 4, 4, 4, d), px(cx + 4, cy + 4, 4, 4, d),
+      ].join('');
+    case 'espiga': // lavanda: racimo escalonado de florecillas
+      return [
+        px(cx - 4, cy - 24, 12, 8, b), px(cx - 12, cy - 16, 12, 8, a),
+        px(cx, cy - 12, 12, 8, b), px(cx - 16, cy - 4, 12, 8, a),
+        px(cx + 4, cy, 12, 8, b), px(cx - 12, cy + 8, 12, 8, a),
+        px(cx, cy + 12, 8, 8, b), px(cx - 8, cy - 12, 4, 4, d),
+        px(cx + 8, cy + 4, 4, 4, d),
+      ].join('');
+    case 'espiral': // rosa: capas concéntricas de pétalos enrollados
+      return [
+        px(cx - 16, cy - 12, 32, 24, b), px(cx - 12, cy - 16, 24, 32, a),
+        px(cx - 12, cy - 8, 24, 16, b), px(cx - 8, cy - 12, 16, 24, a),
+        px(cx - 8, cy - 4, 16, 12, b), px(cx - 4, cy - 8, 8, 16, c),
+        px(cx - 4, cy - 12, 8, 4, d),
+      ].join('');
+    case 'rama': // flor de cerezo: ramas con grupos de flores rosas
+      return [
+        px(cx - 20, cy + 8, 16, 4, p.tallo), px(cx + 4, cy + 4, 16, 4, p.tallo),
+        px(cx - 12, cy - 4, 4, 12, p.tallo), px(cx + 12, cy - 8, 4, 12, p.tallo),
+        florecillaJardinSvg(cx - 16, cy + 4, p), florecillaJardinSvg(cx - 8, cy - 8, p),
+        florecillaJardinSvg(cx + 12, cy - 12, p), florecillaJardinSvg(cx + 16, cy + 4, p),
+        florecillaJardinSvg(cx, cy - 20, p), px(cx - 4, cy - 12, 4, 4, d),
+      ].join('');
+    case 'hortensia': // cúpula de florecillas apretadas
+      return [
+        px(cx - 20, cy - 12, 40, 20, b), px(cx - 16, cy - 20, 32, 32, a),
+        px(cx - 12, cy - 16, 8, 8, b), px(cx + 4, cy - 16, 8, 8, d),
+        px(cx - 16, cy, 8, 8, d), px(cx + 8, cy, 8, 8, b),
+        px(cx - 4, cy - 8, 8, 8, c), px(cx - 8, cy + 8, 16, 4, b),
+      ].join('');
+    case 'campana': // lirio / begonia: dos campanillas colgantes
+      return [
+        px(cx - 16, cy - 16, 12, 8, b), px(cx - 20, cy - 8, 20, 8, a),
+        px(cx - 16, cy, 12, 8, b), px(cx - 12, cy + 8, 4, 4, d),
+        px(cx + 4, cy - 20, 12, 8, b), px(cx, cy - 12, 20, 8, a),
+        px(cx + 4, cy - 4, 12, 8, b), px(cx + 8, cy + 4, 4, 4, d),
+        px(cx - 4, cy - 20, 8, 4, p.hoja),
+      ].join('');
+    case 'pensamiento': // dos alas grandes arriba, dos pequeñas abajo y carita
+      return [
+        px(cx - 20, cy - 16, 16, 16, a), px(cx + 4, cy - 16, 16, 16, b),
+        px(cx - 16, cy, 16, 12, b), px(cx, cy, 16, 12, a),
+        px(cx - 8, cy - 8, 16, 16, c), px(cx - 4, cy - 4, 4, 8, d),
+        px(cx + 4, cy - 4, 4, 8, d),
+      ].join('');
+    case 'amapola': // cuatro pétalos de seda y centro oscuro
+      return [
+        px(cx - 20, cy - 16, 20, 16, a), px(cx, cy - 16, 20, 16, b),
+        px(cx - 20, cy, 20, 16, b), px(cx, cy, 20, 16, a),
+        px(cx - 8, cy - 8, 16, 16, c), px(cx - 4, cy - 4, 4, 4, d),
+        px(cx + 4, cy + 4, 4, 4, d),
+      ].join('');
+    case 'silvestre': // tallos finos con florecillas pequeñas y variadas
+      return [
+        px(cx - 12, cy - 4, 4, 20, p.tallo), px(cx + 4, cy - 12, 4, 28, p.tallo),
+        px(cx + 16, cy, 4, 16, p.tallo),
+        florecillaJardinSvg(cx - 10, cy - 12, p),
+        florecillaJardinSvg(cx + 6, cy - 20, p),
+        florecillaJardinSvg(cx + 18, cy - 8, p),
+        px(cx - 4, cy + 12, 4, 4, d),
+      ].join('');
+    case 'dalia': // pétalos en capas puntiagudas (dalia y clavel)
+      return [
+        px(cx - 4, cy - 24, 8, 8, b), px(cx - 24, cy - 4, 8, 8, a),
+        px(cx + 16, cy - 4, 8, 8, a), px(cx - 4, cy + 16, 8, 8, b),
+        px(cx - 16, cy - 16, 12, 12, a), px(cx + 4, cy - 16, 12, 12, a),
+        px(cx - 16, cy + 4, 12, 12, a), px(cx + 4, cy + 4, 12, 12, a),
+        px(cx - 12, cy - 12, 24, 24, b), px(cx - 8, cy - 8, 16, 16, a),
+        px(cx - 4, cy - 4, 8, 8, c), px(cx - 4, cy - 8, 4, 4, d),
+      ].join('');
+    case 'grupo': // violeta: racimillo de florecillas moradas
+      return [
+        florecillaJardinSvg(cx - 12, cy - 8, p),
+        florecillaJardinSvg(cx + 12, cy - 12, p),
+        florecillaJardinSvg(cx - 4, cy + 8, p),
+        florecillaJardinSvg(cx + 12, cy + 4, p),
+        px(cx - 4, cy - 20, 8, 4, d),
+      ].join('');
+    case 'orquidea': // dos alas laterales, pétalo superior y labio
+      return [
+        px(cx - 4, cy - 24, 8, 8, b),
+        px(cx - 24, cy - 12, 16, 12, b), px(cx + 8, cy - 12, 16, 12, b),
+        px(cx - 20, cy - 16, 12, 8, a), px(cx + 8, cy - 16, 12, 8, a),
+        px(cx - 8, cy - 4, 16, 16, c), px(cx - 4, cy, 8, 8, d),
+      ].join('');
+    case 'loto': // pétalos apuntados en abanico (nenúfar y loto pastel)
+      return [
+        px(cx - 20, cy - 8, 8, 12, b), px(cx + 12, cy - 8, 8, 12, b),
+        px(cx - 12, cy - 20, 8, 20, a), px(cx + 4, cy - 20, 8, 20, a),
+        px(cx - 4, cy - 24, 8, 24, b), px(cx - 16, cy + 4, 32, 8, a),
+        px(cx - 8, cy - 4, 16, 8, c), px(cx - 4, cy - 16, 4, 4, d),
+      ].join('');
+    case 'aurora': // flor fantástica de pétalos pastel multicolor
+      return [
+        px(cx - 4, cy - 24, 8, 8, '#86efac'), px(cx - 20, cy - 16, 12, 8, '#f9a8d4'),
+        px(cx + 8, cy - 16, 12, 8, '#c4b5fd'), px(cx - 24, cy - 4, 12, 8, a),
+        px(cx + 12, cy - 4, 12, 8, b), px(cx - 16, cy + 8, 12, 8, '#bae6fd'),
+        px(cx + 4, cy + 8, 12, 8, '#fde68a'), px(cx - 8, cy - 8, 16, 16, c),
+        px(cx - 4, cy - 4, 8, 8, d), px(cx + 16, cy - 20, 4, 4, '#f9a8d4'),
+      ].join('');
+    case 'luna': // luna creciente rodeada de estrellas
+      return [
+        px(cx - 8, cy - 20, 16, 8, a), px(cx - 16, cy - 12, 12, 24, a),
+        px(cx - 8, cy + 12, 16, 8, a), px(cx - 4, cy - 12, 4, 4, d),
+        px(cx + 12, cy - 16, 4, 4, c), px(cx + 16, cy + 8, 4, 4, c),
+        px(cx + 8, cy + 16, 4, 4, d), px(cx - 12, cy - 4, 4, 4, b),
+      ].join('');
+    case 'estrella': // estrella de ocho puntas facetada
+      return [
+        px(cx - 4, cy - 24, 8, 12, a), px(cx - 4, cy + 12, 8, 12, a),
+        px(cx - 24, cy - 4, 12, 8, a), px(cx + 12, cy - 4, 12, 8, a),
+        px(cx - 16, cy - 16, 8, 8, b), px(cx + 8, cy - 16, 8, 8, b),
+        px(cx - 16, cy + 8, 8, 8, b), px(cx + 8, cy + 8, 8, 8, b),
+        px(cx - 12, cy - 12, 24, 24, a), px(cx - 8, cy - 8, 16, 16, b),
+        px(cx - 4, cy - 4, 8, 8, c), px(cx - 4, cy - 20, 4, 4, d),
+      ].join('');
+    case 'cristal': // flor facetada de cristal
+      return [
+        px(cx - 4, cy - 24, 8, 8, d), px(cx - 20, cy - 12, 12, 12, a),
+        px(cx + 8, cy - 12, 12, 12, b), px(cx - 16, cy, 32, 12, a),
+        px(cx - 8, cy + 12, 16, 8, b), px(cx - 4, cy - 16, 8, 24, d),
+        px(cx - 8, cy - 8, 4, 4, '#ffffff'), px(cx - 4, cy - 4, 8, 8, c),
+      ].join('');
+    case 'radial':
+    default: // margarita y caléndula: ocho pétalos alrededor del centro
+      return [
+        px(cx - 4, cy - 20, 8, 8, a), px(cx - 4, cy + 12, 8, 8, a),
+        px(cx - 20, cy - 4, 8, 8, a), px(cx + 12, cy - 4, 8, 8, a),
+        px(cx - 16, cy - 16, 8, 8, b), px(cx + 8, cy - 16, 8, 8, b),
+        px(cx - 16, cy + 8, 8, 8, b), px(cx + 8, cy + 8, 8, 8, b),
+        px(cx - 8, cy - 8, 16, 16, c), px(cx - 4, cy - 4, 8, 8, d),
+      ].join('');
+  }
+}
+
+/** Detalles extra al superar umbrales de horas: más flores, hojas y destellos. */
+function detallesJardinSvg(floracion, p, tipoHoja, cx, cy) {
+  if (!floracion) return '';
+  const partes = [];
+  partes.push(hojaJardinSvg(32, 44, p, 1, false, tipoHoja));
+  partes.push(florecillaJardinSvg(cx - 20, cy + 16, p));
+  if (floracion >= 2) {
+    partes.push(florecillaJardinSvg(cx + 20, cy + 16, p));
+    partes.push(px(cx + 20, cy - 20, 4, 4, p.acento));
+  }
+  if (floracion >= 3) {
+    partes.push(hojaJardinSvg(30, 36, p, -1, false, tipoHoja));
+    partes.push(px(cx - 24, cy - 16, 4, 4, '#fde047'));
+    partes.push(px(cx + 24, cy - 4, 4, 4, '#fde047'));
+  }
+  if (floracion >= 4) {
+    // Una mariposa pequeña que se posa sobre la planta más florecida.
+    partes.push(px(cx + 16, cy - 24, 4, 4, '#f9a8d4'));
+    partes.push(px(cx + 24, cy - 20, 4, 4, '#fbcfe8'));
+    partes.push(px(cx + 16, cy - 20, 4, 4, '#fb7185'));
+    partes.push(px(cx + 24, cy - 24, 4, 4, '#fbcfe8'));
+  }
+  return partes.join('');
+}
+
+/** Cuerpos enteros para especies con silueta propia (suculenta, cactus, tropical). */
+function cuerpoJardinSvg(forma, p, fase, seca, cx) {
+  const hoja = seca ? '#a6ad82' : p.hoja;
+  const clara = seca ? '#c2c69e' : p.hojaClara;
+  const tallo = seca ? '#8e9b72' : p.tallo;
+  const crece = fase === 'brote' || fase === 'pequena' || fase === 'desarrollada';
+  if (forma === 'suculenta') {
+    const r = crece ? 8 : 16;
+    return [
+      px(cx - r, 44, r * 2, 8, hoja), px(cx - r - (crece ? 0 : 8), 36, r * 2 + (crece ? 0 : 16), 8, clara),
+      px(cx - (crece ? 4 : 12), 28, crece ? 8 : 24, 8, hoja),
+      px(cx - (crece ? 0 : 8), 20, crece ? 4 : 16, 8, clara),
+      px(cx - 4, 28, 4, 4, seca ? '#c2c69e' : p.petalo),
+      px(cx + 4, 36, 4, 4, seca ? '#c2c69e' : p.petalo),
+      px(cx - 12, 44, 4, 4, seca ? '#c2c69e' : p.petalo),
+    ].join('');
+  }
+  if (forma === 'cactus') {
+    const alto = crece ? 20 : 32;
+    const top = 52 - alto;
+    return [
+      px(cx - 8, top, 16, alto, tallo), px(cx - 8, top, 4, alto, clara),
+      px(cx - 20, top + 12, 12, 8, tallo), px(cx - 20, top + 4, 8, 12, tallo),
+      px(cx + 8, top + 16, 12, 8, tallo), px(cx + 12, top + 8, 8, 12, tallo),
+      px(cx - 4, top + 4, 4, 4, '#fef3c7'), px(cx + 4, top + 12, 4, 4, '#fef3c7'),
+      px(cx - 16, top + 8, 4, 4, '#fef3c7'), px(cx + 16, top + 12, 4, 4, '#fef3c7'),
+    ].join('');
+  }
+  if (forma === 'tropical') {
+    return [
+      px(cx - 4, 28, 4, 24, tallo), px(cx, 36, 4, 16, tallo),
+      px(cx - 24, 32, 20, 8, hoja), px(cx - 20, 40, 8, 8, hoja),
+      px(cx - 20, 28, 8, 4, clara), px(cx - 12, 36, 4, 4, tallo),
+      px(cx + 4, 24, 20, 8, hoja), px(cx + 8, 32, 16, 8, hoja), px(cx + 12, 20, 8, 4, clara),
+      px(cx - 16, 20, 12, 12, clara), px(cx + 4, 40, 16, 12, hoja),
+    ].join('');
+  }
+  return '';
+}
+
+function plantaSvg({ especie, fase = 'florecida', floracion = 0, marchito = 0, cls = '' }) {
+  const p = especie.paleta;
+  const seca = marchito > 0;
+  const tallo = seca ? '#8e9b72' : p.tallo;
+  const inclinacion = marchito === 2 ? 2 : marchito === 1 ? 1 : 0;
+  const tipoHoja = especie.hoja || 'redonda';
+  const forma = especie.forma || 'radial';
+  const esCuerpo = forma === 'suculenta' || forma === 'cactus' || forma === 'tropical';
+  const partes = [macetaJardinSvg(especie.maceta)];
+
+  if (fase === 'none' || fase === 'ninguna') {
+    return `<svg class="planta-sprite ${cls}" viewBox="0 0 64 80" shape-rendering="crispEdges" role="img" aria-label="Maceta vacía" xmlns="http://www.w3.org/2000/svg">${partes.join('')}</svg>`;
+  }
+  if (fase === 'semilla') {
+    partes.push(px(28, 48, 8, 8, p.centro), px(28, 48, 4, 4, p.acento));
+  } else if (esCuerpo) {
+    partes.push(cuerpoJardinSvg(forma, p, fase, seca, 32));
+    if (fase === 'florecida' || fase === 'totalmenteFlorecida') {
+      const cy = forma === 'cactus' ? 12 : forma === 'tropical' ? 20 : 16;
+      partes.push(florJardinSvg(forma === 'cactus' || forma === 'tropical' ? 'radial' : 'loto', p, 32, cy));
+      const detalle = fase === 'totalmenteFlorecida' ? Math.max(4, floracion) : floracion;
+      partes.push(detallesJardinSvg(detalle, p, tipoHoja, 32, 20));
+    }
+    if (marchito > 0) partes.push(px(20, 48, 8, 4, '#a6ad82'));
+  } else {
+    const tope = { brote: 44, pequena: 36, desarrollada: 28, florecida: 24, totalmenteFlorecida: 20 }[fase] || 28;
+    const talloDibujo = talloJardinSvg(tope, tallo, inclinacion);
+    partes.push(talloDibujo.svg);
+    const x = talloDibujo.xTope;
+    if (fase === 'brote') {
+      partes.push(
+        hojaJardinSvg(x, 48, p, -1, seca, tipoHoja),
+        hojaJardinSvg(x, 44, p, 1, seca, tipoHoja),
+      );
+    } else if (fase === 'pequena') {
+      const bx = Math.round(x / 4) * 4;
+      partes.push(
+        hojaJardinSvg(x, 48, p, -1, seca, tipoHoja),
+        hojaJardinSvg(x, 44, p, 1, seca, tipoHoja),
+        px(bx, tope - 8, 8, 8, p.petalo2), px(bx + 4, tope - 12, 4, 4, p.petalo),
+      );
+    } else if (fase === 'desarrollada') {
+      const bx = Math.round(x / 4) * 4;
+      partes.push(
+        hojaJardinSvg(x, 48, p, -1, seca, tipoHoja),
+        hojaJardinSvg(x, 44, p, 1, seca, tipoHoja),
+        hojaJardinSvg(x, 36, p, -1, seca, tipoHoja),
+        px(bx - 4, tope - 12, 12, 12, p.petalo2), px(bx, tope - 8, 4, 8, p.petalo),
+      );
+    } else if (fase === 'florecida' || fase === 'totalmenteFlorecida') {
+      partes.push(
+        hojaJardinSvg(x, 48, p, -1, seca, tipoHoja),
+        hojaJardinSvg(x, 44, p, 1, seca, tipoHoja),
+      );
+      if (marchito < 2) partes.push(hojaJardinSvg(x, 36, p, -1, seca, tipoHoja));
+      else partes.push(px(x - 12, 52, 8, 4, '#a6ad82'));
+      const cx = Math.round((x + 2) / 4) * 4;
+      partes.push(florJardinSvg(forma, p, cx, 20));
+      const detalle = fase === 'totalmenteFlorecida' ? Math.max(4, floracion) : floracion;
+      partes.push(detallesJardinSvg(detalle, p, tipoHoja, cx, 20));
+    }
+    if (marchito > 0) partes.push(px(24, 52, 8, 4, '#a6ad82'));
+  }
+
+  return `<svg class="planta-sprite ${cls}" viewBox="0 0 64 80" shape-rendering="crispEdges" role="img" aria-label="${esc(especie.nombre)}" xmlns="http://www.w3.org/2000/svg">${partes.join('')}</svg>`;
+}
+
+/* --- planta protagonista de Hoy y sección «Jardín» ------------------------ */
+
+/**
+ * La planta de la semana, sola y centrada, justo debajo del apartado de horas.
+ * Sin tarjeta, sin estadísticas ni textos: solo la plantita y su macetero.
+ */
+function plantaProtagonistaHoyHtml(lunesObjetivo = null) {
+  const j = datosJardin();
+  const lunesActual = lunesDe(hoyClave());
+  const lunes = (lunesObjetivo && /^\d{4}-\d{2}-\d{2}$/.test(String(lunesObjetivo)))
+    ? lunesDe(String(lunesObjetivo))
+    : lunesActual;
+  const guardada = (j.coleccion || []).find((p) => p.lunes === lunes);
+  if (lunes !== lunesActual) {
+    if (guardada) {
+      const especie = especieJardin(guardada.especie);
+      const fase = guardada.fase || faseJardin(guardada.horas) || 'florecida';
+      const floracion = guardada.floracion || 0;
+      return `<div class="jardin-protagonista">${plantaSvg({ especie, fase, floracion, marchito: 0, cls: 'jardin-sprite-protagonista' })}</div>`;
+    }
+    const especie = especieJardin(especieBaseJardin(lunes).id);
+    return `<div class="jardin-protagonista">${plantaSvg({ especie, fase: 'ninguna', floracion: 0, marchito: 0, cls: 'jardin-sprite-protagonista' })}</div>`;
+  }
+  const fila = horasPorSemana(estado.datos, { semanas: 1 })[0] || { lunes, horas: 0 };
+  const actual = j.actual && j.actual.lunes === lunes ? j.actual : { lunes, horas: fila.horas };
+  const horas = Math.max(0, Number(actual.horas) || 0);
+  const especie = especieJardin(guardada ? guardada.especie : actual.especie || especieBaseJardin(lunes).id);
+  const fase = guardada ? (guardada.fase || 'florecida') : (horas <= 0 ? 'ninguna' : (actual.fase || faseJardin(horas)));
+  const floracion = guardada ? guardada.floracion || 0 : actual.floracion ?? floracionJardin(horas);
+  const marchito = guardada || fase === 'florecida' || fase === 'ninguna' ? 0 : marchitamientoJardin();
+  return `<div class="jardin-protagonista">${plantaSvg({ especie, fase, floracion, marchito, cls: 'jardin-sprite-protagonista' })}</div>`;
+}
+
+/** Etiqueta del mes de una clave 'YYYY-MM-DD' en español. */
+function mesDeClave(clave) {
+  const [a, m] = String(clave).split('-').map(Number);
+  return capitalizar(new Intl.DateTimeFormat('es-ES', { timeZone: 'UTC', month: 'long', year: 'numeric' }).format(new Date(Date.UTC(a, m - 1, 15, 12))));
+}
+
+/** Escenario de jardín continuo kawaii pixel-art: superficie + búnker subterráneo multinivel. */
+function jardinColeccionHtml() {
+  const j = datosJardin();
+  const coleccion = [...(j.coleccion || [])].sort((a, b) => a.lunes.localeCompare(b.lunes));
+  const totalHoras = j.recordHorasSemana || 0;
+
+  const faseNombre = (fase) => ({
+    brote: 'Brote',
+    pequena: 'Planta pequeña',
+    'pequeña': 'Planta pequeña',
+    desarrollada: 'Planta desarrollada',
+    florecida: 'Planta florecida',
+    totalmenteFlorecida: 'Totalmente florecida',
+    semilla: 'Semilla',
+    ninguna: 'Sin planta',
+  }[fase] || fase || 'Planta');
+
+  const hash = (str) => {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) h = ((h << 5) - h) + s.charCodeAt(i) | 0;
+    return Math.abs(h);
+  };
+
+  const faseVisual = (p) => {
+    const h = Number(p.horas) || 0;
+    if (h > 20) return 'totalmenteFlorecida';
+    if (h >= 15) return 'florecida';
+    if (h >= 10) return 'pequena';
+    if (h >= 5) return 'brote';
+    if (h > 0) return 'semilla';
+    return 'ninguna';
+  };
+
+  const renderPlanta = (p, idx, totalEnFila, esSubterraneo) => {
+    const sp = especieJardin(p.especie);
+    const fase = faseVisual(p);
+    const tamano = Math.max(0.45, Math.min(1.22,
+      Number(p.tamanoRelativo) || (fase === 'brote' ? 0.55 : (fase === 'pequena' || fase === 'pequeña') ? 0.78 : fase === 'totalmenteFlorecida' ? 1.12 : 1)
+    ));
+    const claseExtra = (p.claseExtra || '') + (fase === 'totalmenteFlorecida' ? ' brillo' : '');
+    const h = hash(p.lunes);
+    const jitter = ((h % 7) - 3) * 0.35;
+    const minLeft = esSubterraneo ? 17 : 15;
+    const maxLeft = esSubterraneo ? 89 : 84;
+    const paso = totalEnFila > 1 ? (maxLeft - minLeft) / (totalEnFila - 1) : 0;
+    const left = totalEnFila === 1 ? 52 : (minLeft + paso * idx + jitter);
+    const escala = (0.8 + tamano * 0.44);
+    const bob = 3.2 + (h % 4);
+    const delay = ((h % 20) / 10).toFixed(2);
+    const sombra = Math.max(20, Math.round(32 * escala));
+    const sombraOp = (0.18 + (tamano * 0.06)).toFixed(2);
+
+    const nombre = esc(sp.nombre);
+    const semana = esc(fmtClaveCorta(p.lunes));
+    const horasTxt = esc(formatearHoras(p.horas));
+    const faseTxt = esc(faseNombre(fase));
+
+    const tooltipHTML = '<div class="j-tooltip" role="tooltip">'
+      + '<span class="j-tooltip-nombre">' + nombre + '</span>'
+      + '<span class="j-tooltip-meta">Semana del ' + semana + '</span>'
+      + '<span class="j-tooltip-meta">' + horasTxt + ' de estudio</span>'
+      + '<span class="j-tooltip-fase j-fase-' + esc(fase) + '">' + faseTxt + '</span>'
+      + '</div>';
+
+    const brillo = fase === 'totalmenteFlorecida'
+      ? '<span class="j-sparkle j-sparkle-a" aria-hidden="true"></span><span class="j-sparkle j-sparkle-b" aria-hidden="true"></span><span class="j-sparkle j-sparkle-c" aria-hidden="true"></span>'
+      : '';
+
+    return '<button type="button" class="fila-planta j-planta ' + (esSubterraneo ? 'en-bunker' : 'en-superficie') + ' fase-' + esc(fase) + ' ' + esc(claseExtra) + '" data-planta-ficha="' + esc(p.lunes) + '"'
+      + ' style="left:' + left.toFixed(2) + '%;--escala:' + escala.toFixed(3) + ';--bob:' + bob + 's;--delay:-' + delay + 's;--sombra:' + sombra + 'px;--sombra-op:' + sombraOp + ';"'
+      + ' aria-label="' + nombre + ', semana del ' + semana + ', ' + horasTxt + ', ' + faseTxt + '"'
+      + ' title="' + nombre + ' · Semana del ' + semana + ' · ' + horasTxt + '">'
+      + '<span class="j-sombra" aria-hidden="true"></span>'
+      + '<span class="j-planta-wrap">'
+      + plantaSvg({ especie: sp, fase, floracion: p.floracion || 0, marchito: 0, cls: 'planta-jardin' })
+      + brillo
+      + '</span>'
+      + tooltipHTML
+      + '</button>';
+  };
+
+  // 6 plantas por nivel para que nunca se solapen
+  const MAX_POR_NIVEL = 6;
+  const plantasSuperficie = coleccion.slice(0, MAX_POR_NIVEL);
+  const restoSubterraneo = coleccion.slice(MAX_POR_NIVEL);
+  const numNivelesSub = Math.max(2, Math.ceil(restoSubterraneo.length / MAX_POR_NIVEL));
+
+  const superficieHTML = plantasSuperficie.map((p, idx) => renderPlanta(p, idx, plantasSuperficie.length, false)).join('');
+
+  const temasNivel = [
+    { nombre: 'Nivel -1 · Invernadero Raíz', clase: 'tema-invernadero' },
+    { nombre: 'Nivel -2 · Refugio Lumínico', clase: 'tema-refugio' },
+    { nombre: 'Nivel -3 · Cámara Cristalina', clase: 'tema-cristal' },
+  ];
+
+  const nivelesSubHTML = Array.from({ length: numNivelesSub }, (_, nivelIdx) => {
+    const slice = restoSubterraneo.slice(nivelIdx * MAX_POR_NIVEL, (nivelIdx + 1) * MAX_POR_NIVEL);
+    const tema = temasNivel[nivelIdx % temasNivel.length];
+    const plantasNivelHTML = slice.map((p, idx) => renderPlanta(p, idx, slice.length, true)).join('');
+
+    const lamparasHTML = [22, 46, 70, 88].map((pos, li) =>
+      '<span class="j-lampara-cultivo" style="left:' + pos + '%;--ld:' + (li * -0.9).toFixed(1) + 's" aria-hidden="true"></span>'
+    ).join('');
+
+    const decoracionNivel = nivelIdx % 2 === 0
+      ? '<span class="j-estante-semillas" aria-hidden="true"></span>'
+        + '<span class="j-regadera" aria-hidden="true"></span>'
+        + '<span class="j-enredadera" style="left:16%" aria-hidden="true"></span>'
+        + '<span class="j-enredadera" style="left:60%;transform:scaleX(-1)" aria-hidden="true"></span>'
+        + '<span class="j-ojo-buey" style="left:36%" aria-hidden="true"></span>'
+        + '<span class="j-ojo-buey" style="left:78%" aria-hidden="true"></span>'
+      : '<span class="j-tuberia" aria-hidden="true"></span>'
+        + '<span class="j-seta-glow" style="left:14%" aria-hidden="true"></span>'
+        + '<span class="j-seta-glow" style="left:91%;transform:scale(.85)" aria-hidden="true"></span>'
+        + '<span class="j-cristal-pared" style="left:28%" aria-hidden="true"></span>'
+        + '<span class="j-cristal-pared" style="left:67%;--cc:#a5f3fc" aria-hidden="true"></span>'
+        + '<span class="j-luciernaga j-luciernaga-1" aria-hidden="true"></span>'
+        + '<span class="j-luciernaga j-luciernaga-2" aria-hidden="true"></span>';
+
+    return '<div class="j-nivel-bunker ' + tema.clase + '">'
+      +   '<div class="j-bunker-pared-izq" aria-hidden="true"></div>'
+      +   '<div class="j-bunker-pared-der" aria-hidden="true"></div>'
+      +   '<div class="j-bunker-techo" aria-hidden="true"></div>'
+      +   '<div class="j-escalera-hueco" aria-hidden="true"><span class="j-escalera"></span><span class="j-farol-escalera"></span></div>'
+      +   lamparasHTML
+      +   decoracionNivel
+      +   '<div class="j-placa-nivel" aria-hidden="true">' + esc(tema.nombre) + '</div>'
+      +   '<div class="j-bancal-bunker" aria-hidden="true">'
+      +     '<span class="j-bancal-bunker-tierra"></span>'
+      +     '<span class="j-bancal-bunker-borde"></span>'
+      +   '</div>'
+      +   '<div class="j-fila-bunker">' + plantasNivelHTML + '</div>'
+      + '</div>'
+      + '<div class="j-forjado-bunker" aria-hidden="true"></div>';
+  }).join('');
+
+  const totalTxt = coleccion.length === 1 ? '1 planta' : coleccion.length + ' plantas';
+  const recordTxt = totalHoras ? esc(formatearHoras(totalHoras)) : '0 h';
+  const vacio = coleccion.length === 0
+    ? '<div class="j-vacio"><div class="j-vacio-cartel"><span class="j-vacio-semilla" aria-hidden="true"></span><p class="j-vacio-titulo">Tu huerto está listo</p><p class="j-vacio-txt">Cuando registres 5 h en una semana, brotará tu primera planta aquí.</p></div></div>'
+    : '';
+
+  const florecillasSuelo = [
+    '<span class="j-flor-suelo" style="left:11%;--fc:#ffb7d5"></span>',
+    '<span class="j-flor-suelo" style="left:21%;--fc:#ffd36e"></span>',
+    '<span class="j-flor-suelo" style="left:33%;--fc:#c4b5fd"></span>',
+    '<span class="j-flor-suelo" style="left:62%;--fc:#fda4af"></span>',
+    '<span class="j-flor-suelo" style="left:75%;--fc:#fde68a"></span>',
+    '<span class="j-flor-suelo" style="left:87%;--fc:#c4b5fd"></span>',
+  ].join('');
+
+  return ''
+    + '<div class="jardin-coleccion-header">'
+    +   '<div>'
+    +     '<p class="eyebrow">Colección</p>'
+    +     '<h3 class="jardin-coleccion-titulo">Mi jardín</h3>'
+    +     '<p class="jardin-coleccion-sub">Cada semana de estudio hace crecer una planta. Cuantas más horas, más grande y bonita.</p>'
+    +   '</div>'
+    +   '<div class="jardin-resumen-mini"><span><strong>' + coleccion.length + '</strong> ' + (coleccion.length === 1 ? 'planta' : 'plantas') + '</span><span><strong>' + recordTxt + '</strong> mejor semana</span></div>'
+    + '</div>'
+    + '<div class="jardin-escena jardin-scenario" aria-label="Jardín y búnker botánico de estudio">'
+    +   '<div class="j-superficie">'
+    +     '<div class="j-cielo" aria-hidden="true">'
+    +       '<span class="j-sol"></span><span class="j-sol-halo"></span>'
+    +       '<span class="j-nube j-nube-1"></span><span class="j-nube j-nube-2"></span><span class="j-nube j-nube-3"></span>'
+    +       '<span class="j-pajaro j-pajaro-1"></span><span class="j-pajaro j-pajaro-2"></span><span class="j-pajaro j-pajaro-3"></span>'
+    +     '</div>'
+    +     '<div class="j-colinas j-colinas-lejos" aria-hidden="true"></div>'
+    +     '<div class="j-colinas j-colinas-medio" aria-hidden="true"></div>'
+    +     '<div class="j-colinas j-colinas-cerca" aria-hidden="true"></div>'
+    +     '<div class="j-arboles" aria-hidden="true">'
+    +       '<span class="j-arbol" style="left:6%;--ah:74px;--ac:#8fbf8a;--ac2:#a9d89a"></span>'
+    +       '<span class="j-arbol" style="left:14%;--ah:56px;--ac:#7fb48a;--ac2:#9fd0a0"></span>'
+    +       '<span class="j-arbol" style="right:11%;--ah:70px;--ac:#86bc88;--ac2:#a4d59a"></span>'
+    +       '<span class="j-arbol" style="right:3%;--ah:52px;--ac:#79ae84;--ac2:#98cba0"></span>'
+    +     '</div>'
+    +     '<div class="j-valla" aria-hidden="true">'
+    +       '<span class="j-valla-cuerda"></span>'
+    +       '<span class="j-bandera" style="left:14%;--bb:#ffb7d5"></span><span class="j-bandera" style="left:22%;--bb:#fde68a"></span>'
+    +       '<span class="j-bandera" style="left:30%;--bb:#c4b5fd"></span><span class="j-bandera" style="left:38%;--bb:#a7f3d0"></span>'
+    +       '<span class="j-bandera" style="left:68%;--bb:#fbcfe8"></span><span class="j-bandera" style="left:76%;--bb:#bfdbfe"></span>'
+    +       '<span class="j-bandera" style="left:84%;--bb:#fde68a"></span>'
+    +     '</div>'
+    +     '<div class="j-cartel" aria-hidden="true">'
+    +       '<div class="j-cartel-tabla"><span class="j-cartel-titulo">Huerto de estudio</span><span class="j-cartel-sub">' + esc(totalTxt) + '</span></div>'
+    +       '<span class="j-cartel-palo"></span>'
+    +     '</div>'
+    +     '<div class="j-suelo-sup" aria-hidden="true">'
+    +       '<div class="j-cesped"></div><div class="j-cesped-borde"></div><div class="j-camino"></div>'
+    +       florecillasSuelo
+    +       '<span class="j-piedra" style="left:26%;bottom:18px"></span>'
+    +       '<span class="j-piedra" style="left:46%;bottom:14px;transform:scale(0.8)"></span>'
+    +       '<span class="j-piedra" style="left:70%;bottom:20px;transform:scale(1.1)"></span>'
+    +       '<span class="j-seta" style="left:19%;bottom:30px"></span>'
+    +       '<span class="j-seta" style="left:81%;bottom:28px;transform:scale(0.85)"></span>'
+    +       '<span class="j-arbusto" style="left:92%;bottom:30px;--ab:#74c48b;--ab2:#98dba0;transform:scaleX(-1)"></span>'
+    +     '</div>'
+    +     '<div class="j-entrada-bunker" aria-hidden="true"><span class="j-trampilla-techo"></span><span class="j-trampilla-marco"></span><span class="j-escalera-entrada"></span></div>'
+    +     '<div class="j-huerto">' + superficieHTML + vacio + '</div>'
+    +     '<span class="j-mariposa j-mariposa-1" aria-hidden="true"></span>'
+    +     '<span class="j-mariposa j-mariposa-2" aria-hidden="true"></span>'
+    +   '</div>'
+    +   '<div class="j-corte-tierra" aria-hidden="true">'
+    +     '<div class="j-escalera-hueco j-escalera-tierra"><span class="j-escalera"></span></div>'
+    +     '<span class="j-raiz" style="left:24%"></span>'
+    +     '<span class="j-raiz" style="left:52%;height:26px"></span>'
+    +     '<span class="j-raiz" style="left:78%;height:20px"></span>'
+    +     '<span class="j-gema-tierra" style="left:38%"></span>'
+    +     '<span class="j-gema-tierra" style="left:65%;--gc:#f9a8d4"></span>'
+    +   '</div>'
+    +   '<div class="j-bunker">' + nivelesSubHTML + '</div>'
+    +   '<div class="j-lecho-roca" aria-hidden="true">'
+    +     '<span class="j-roca-gema" style="left:18%"></span>'
+    +     '<span class="j-roca-gema" style="left:49%;--gc:#a7f3d0"></span>'
+    +     '<span class="j-roca-gema" style="left:82%;--gc:#fde68a"></span>'
+    +     '<span class="j-lecho-cartel">Búnker botánico · Cada 6 plantas se excava un nuevo nivel</span>'
+    +   '</div>'
+    + '</div>';
+}
+
+function pintarJardin() {
+  $('#vista-jardin').innerHTML = jardinColeccionHtml();
+  añadirEstilosJardin();
+  $$('.fila-planta[data-planta-ficha]').forEach((el) => {
+    el.onclick = () => abrirFichaJardin(el.dataset.plantaFicha);
+    el.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); abrirFichaJardin(el.dataset.plantaFicha); } };
+  });
+}
+
+function faseTexto(fase) {
+  const mapa = {
+    none: 'Sin planta', ninguna: 'Sin planta', semilla: 'Semilla',
+    desarrollada: 'Planta desarrollada', pequena: 'Planta pequeña', brote: 'Brote',
+    'pequeña': 'Planta pequeña', florecida: 'Planta florecida', totalmenteFlorecida: 'Totalmente florecida',
+  };
+  return mapa[fase] || fase;
+}
+
+/** Estilos del jardín: diorama kawaii pixel-art continuo (superficie + búnker subterráneo). */
+function añadirEstilosJardin() {
+  const prev = document.getElementById('estilos-jardin-v3');
+  if (prev) prev.remove();
+  const style = document.createElement('style');
+  style.id = 'estilos-jardin-v3';
+  style.textContent = `
+/* La pestaña Jardín ocupa todo el contenido sin espacios vacíos */
+body.vista-jardin-activa .cabecera { display: none; }
+body.vista-jardin-activa .vistas { padding: 0; overflow-y: auto; background: #261b18; }
+body.vista-jardin-activa #vista-jardin { margin: 0; padding: 0; min-height: 100%; display: flex; flex-direction: column; }
+.jardin-coleccion-header{
+  display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;
+  padding:20px 32px 14px;
+  background:linear-gradient(180deg,#fff3dc 0%,#ffe9d3 100%);
+  border-bottom:2px solid #eed2b5;
+}
+.jardin-coleccion-header .eyebrow{margin:0;color:#b8826c;text-transform:uppercase;letter-spacing:.12em;font-size:11px;font-weight:800;}
+.jardin-coleccion-titulo{margin:2px 0 4px;font-size:28px;line-height:1.1;color:#6b423f;}
+.jardin-coleccion-sub{margin:0;font-size:13px;color:#9a7060;}
+.jardin-resumen-mini{display:flex;gap:18px;font-size:12px;color:#8c6556;}
+.jardin-resumen-mini strong{display:block;font-size:18px;color:#6b423f;}
+
+/* Escena continua de borde a borde */
+.jardin-escena{position:relative;width:100%;flex:1;display:flex;flex-direction:column;overflow-x:hidden;isolation:isolate;background:#261b18;font-family:inherit;}
+
+/* --- Superficie --- */
+.j-superficie{position:relative;width:100%;height:350px;flex-shrink:0;overflow:visible;background:#ffe9c7;}
+.j-cielo{position:absolute;inset:0 0 76px 0;z-index:0;overflow:hidden;background:radial-gradient(ellipse 60% 45% at 72% 18%,rgba(255,244,214,.95) 0%,rgba(255,232,186,.55) 28%,transparent 62%),radial-gradient(ellipse 35% 25% at 25% 25%,rgba(255,210,225,.55) 0%,transparent 70%),linear-gradient(180deg,#cdb8f6 0%,#f3c6de 24%,#ffd9c9 52%,#ffe9c7 78%,#fff3d9 100%);}
+.j-sol{position:absolute;right:14%;top:28px;width:58px;height:58px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff9cf 0%,#ffe27a 45%,#ffbf6b 100%);box-shadow:0 0 0 10px rgba(255,227,140,.25),0 0 0 22px rgba(255,210,170,.18),0 0 60px rgba(255,196,120,.55);}
+.j-sol-halo{position:absolute;right:11%;top:10px;width:100px;height:100px;border-radius:50%;background:radial-gradient(circle,rgba(255,245,200,.55) 0%,rgba(255,220,190,0) 70%);filter:blur(2px);}
+.j-nube{position:absolute;height:26px;background:#fffaf7;border-radius:20px;box-shadow:0 2px 0 #f3e6df,18px -10px 0 6px #fffaf7,42px -6px 0 2px #fffaf7,64px 2px 0 -2px #fffaf7;opacity:.92;}
+.j-nube::before,.j-nube::after{content:"";position:absolute;background:#fffaf7;border-radius:50%;}
+.j-nube::before{width:32px;height:32px;left:10px;top:-15px;box-shadow:28px -6px 0 6px #fffaf7;}
+.j-nube::after{width:20px;height:20px;left:50px;top:-8px;}
+.j-nube-1{left:-10%;top:38px;width:86px;animation:j-nube 46s linear infinite;}
+.j-nube-2{left:35%;top:66px;width:68px;transform:scale(.85);opacity:.75;animation:j-nube2 58s linear infinite -20s;}
+.j-nube-3{left:70%;top:30px;width:72px;transform:scale(.7);opacity:.7;animation:j-nube3 52s linear infinite -8s;}
+@keyframes j-nube{from{transform:translateX(0)}to{transform:translateX(140vw)}}
+@keyframes j-nube2{from{transform:translateX(0) scale(.85)}to{transform:translateX(120vw) scale(.85)}}
+@keyframes j-nube3{from{transform:translateX(0) scale(.7)}to{transform:translateX(120vw) scale(.7)}}
+.j-pajaro{position:absolute;width:16px;height:7px;color:#8a7a96;border-top:2px solid currentColor;border-radius:50% 50% 0 0;transform:rotate(-8deg);opacity:.6;}
+.j-pajaro::after{content:"";position:absolute;right:-9px;top:-2px;width:13px;height:7px;border-top:2px solid currentColor;border-radius:50% 50% 0 0;transform:rotate(16deg);}
+.j-pajaro-1{left:18%;top:58px;animation:j-pajaro 9s ease-in-out infinite;}
+.j-pajaro-2{left:30%;top:42px;transform:scale(.7);opacity:.45;animation:j-pajaro 11s ease-in-out infinite -3s;}
+.j-pajaro-3{left:62%;top:82px;transform:scale(.8);opacity:.4;animation:j-pajaro 10s ease-in-out infinite -6s;}
+@keyframes j-pajaro{0%,100%{transform:translateY(0) rotate(-8deg)}50%{transform:translateY(-6px) rotate(-4deg)}}
+
+.j-colinas{position:absolute;left:0;right:0;pointer-events:none;}
+.j-colinas-lejos{bottom:100px;height:130px;z-index:1;background:radial-gradient(ellipse 70% 100% at 15% 100%,#d8c2da 0%,#d8c2da 70%,transparent 71%),radial-gradient(ellipse 55% 90% at 55% 100%,#cfb6d3 0%,#cfb6d3 70%,transparent 71%),radial-gradient(ellipse 60% 100% at 90% 100%,#d9c6df 0%,#d9c6df 70%,transparent 71%);}
+.j-colinas-medio{bottom:78px;height:120px;z-index:2;background:radial-gradient(ellipse 60% 100% at 10% 100%,#b7d6a8 0%,#b7d6a8 70%,transparent 71%),radial-gradient(ellipse 50% 85% at 45% 100%,#a9cc9e 0%,#a9cc9e 70%,transparent 71%),radial-gradient(ellipse 55% 95% at 82% 100%,#b3d2a5 0%,#b3d2a5 70%,transparent 71%);}
+.j-colinas-cerca{bottom:58px;height:110px;z-index:3;background:radial-gradient(ellipse 55% 100% at 0% 100%,#9ac68f 0%,#9ac68f 70%,transparent 71%),radial-gradient(ellipse 45% 90% at 35% 100%,#8fbe88 0%,#8fbe88 70%,transparent 71%),radial-gradient(ellipse 50% 100% at 75% 100%,#95c28d 0%,#95c28d 70%,transparent 71%),radial-gradient(ellipse 35% 80% at 100% 100%,#8ab885 0%,#8ab885 70%,transparent 71%);}
+.j-arboles{position:absolute;left:0;right:0;bottom:84px;height:105px;z-index:4;pointer-events:none;}
+.j-arbol{position:absolute;bottom:0;width:50px;height:var(--ah,68px);}
+.j-arbol::before{content:"";position:absolute;left:0;bottom:16px;width:50px;height:50px;border-radius:50%;background:radial-gradient(circle at 35% 35%,var(--ac2) 0%,var(--ac) 70%);box-shadow:14px 9px 0 -8px var(--ac2),-9px 12px 0 -10px rgba(0,0,0,.06);}
+.j-arbol::after{content:"";position:absolute;left:20px;bottom:0;width:10px;height:24px;background:#9a7a63;border-radius:3px;}
+.j-valla{position:absolute;left:0;right:0;bottom:82px;height:36px;z-index:5;pointer-events:none;}
+.j-valla-cuerda{position:absolute;left:8%;right:8%;top:10px;height:2px;background:#d7c2a8;box-shadow:0 1px 0 rgba(150,110,80,.25);}
+.j-valla-cuerda::before,.j-valla-cuerda::after{content:"";position:absolute;top:-8px;width:4px;height:26px;background:#c9a686;border-radius:2px;}
+.j-valla-cuerda::before{left:0;}.j-valla-cuerda::after{right:0;}
+.j-bandera{position:absolute;top:12px;width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-top:13px solid var(--bb,#ffd1dc);transform-origin:top center;animation:j-bandera 3.5s ease-in-out infinite;}
+@keyframes j-bandera{0%,100%{transform:rotate(-3deg)}50%{transform:rotate(4deg)}}
+.j-cartel{position:absolute;right:3%;bottom:92px;z-index:8;text-align:center;pointer-events:none;}
+.j-cartel-tabla{background:linear-gradient(180deg,#f3d7b8 0%,#e7bf96 100%);border:2px solid #cf9f74;border-radius:6px;padding:6px 12px;box-shadow:0 4px 0 #c48f64,0 8px 14px rgba(90,60,40,.12);color:#7a4f37;min-width:112px;}
+.j-cartel-titulo{display:block;font-size:11.5px;font-weight:800;}
+.j-cartel-sub{display:block;font-size:10px;color:#9a6a52;margin-top:1px;}
+.j-cartel-palo{display:block;width:8px;height:22px;background:#c89b73;margin:0 auto;border-radius:0 0 3px 3px;}
+
+.j-suelo-sup{position:absolute;left:0;right:0;bottom:0;height:84px;z-index:6;pointer-events:none;}
+.j-cesped{position:absolute;left:0;right:0;bottom:0;height:72px;background:linear-gradient(180deg,#94d689 0%,#74c07a 42%,#5fa966 100%);box-shadow:inset 0 6px 0 #a9e49e,inset 0 -6px 0 #4d8f55;}
+.j-cesped-borde{position:absolute;left:0;right:0;top:2px;height:20px;background:radial-gradient(circle at 10px 14px,#8ed487 0 9px,transparent 10px),radial-gradient(circle at 30px 14px,#7fcf7f 0 9px,transparent 10px),radial-gradient(circle at 50px 14px,#93d98a 0 9px,transparent 10px),radial-gradient(circle at 70px 14px,#7acb79 0 9px,transparent 10px);background-size:80px 20px;background-repeat:repeat-x;}
+.j-camino{position:absolute;left:45%;bottom:4px;width:150px;height:52px;background:radial-gradient(ellipse 20px 10px at 50% 18%,#f3dec7 0%,#ead0b3 70%,transparent 72%),radial-gradient(ellipse 22px 11px at 42% 52%,#f6e3cf 0%,#ecd3b8 70%,transparent 72%),radial-gradient(ellipse 24px 12px at 56% 84%,#f0dbc2 0%,#e6cba9 70%,transparent 72%);opacity:.95;}
+.j-flor-suelo{position:absolute;bottom:26px;width:6px;height:6px;background:var(--fc,#ffb7d5);border-radius:50%;box-shadow:0 -5px 0 var(--fc),5px 0 0 var(--fc),0 5px 0 var(--fc),-5px 0 0 var(--fc),0 0 0 2px #ffe98a;}
+.j-flor-suelo::after{content:"";position:absolute;left:2px;top:6px;width:2px;height:12px;background:#5da157;}
+.j-piedra{position:absolute;width:18px;height:9px;background:#d8d3cf;border-radius:4px;box-shadow:inset 3px 2px 0 #efebe8,0 2px 0 rgba(0,0,0,.08);}
+.j-seta{position:absolute;width:16px;height:10px;background:#ff8fa3;border-radius:6px 6px 2px 2px;box-shadow:inset 3px 2px 0 #ffb3c1;}
+.j-seta::before{content:"";position:absolute;left:3px;top:3px;width:3px;height:3px;background:#fff3f5;box-shadow:7px 1px 0 #fff3f5;}
+.j-seta::after{content:"";position:absolute;left:5px;top:10px;width:6px;height:7px;background:#fff1de;}
+.j-arbusto{position:absolute;width:64px;height:30px;background:var(--ab);border-radius:20px 20px 6px 6px;box-shadow:22px -8px 0 -6px var(--ab2),-8px -5px 0 -7px var(--ab2);}
+
+/* Entrada pixel-art al búnker subterráneo */
+.j-entrada-bunker{position:absolute;left:3.5%;bottom:0;width:54px;height:56px;z-index:9;pointer-events:none;}
+.j-trampilla-techo{position:absolute;left:2px;right:2px;top:0;height:10px;background:#c48f62;border:2px solid #7c4f31;box-shadow:inset 0 3px 0 #ddb084;}
+.j-trampilla-marco{position:absolute;left:6px;right:6px;top:10px;bottom:0;background:#3a261e;border-left:4px solid #8a5a3b;border-right:4px solid #8a5a3b;box-shadow:inset 0 4px 10px rgba(0,0,0,.45);}
+.j-escalera-entrada{position:absolute;left:14px;right:14px;top:10px;bottom:0;background:repeating-linear-gradient(180deg,transparent 0 8px,#dfb07c 8px 12px);border-left:3px solid #c68e58;border-right:3px solid #c68e58;}
+
+.j-huerto{position:absolute;inset:0;z-index:12;pointer-events:none;}
+.j-huerto .j-planta{bottom:24px;pointer-events:auto;}
+
+/* --- Corte de tierra continuo con raíces y gemas pixel-art --- */
+.j-corte-tierra{
+  position:relative;width:100%;height:38px;flex-shrink:0;z-index:8;
+  background:
+    repeating-linear-gradient(90deg,rgba(82,50,32,.14) 0 8px,transparent 8px 24px),
+    linear-gradient(180deg,#b88356 0%,#98663f 42%,#784d2e 100%);
+  border-top:4px solid #593822;
+  border-bottom:4px solid #3f281a;
+  box-shadow:inset 0 4px 0 rgba(255,215,175,.14);
+}
+.j-escalera-tierra{top:0;bottom:0;height:100%;}
+.j-raiz{position:absolute;top:0;width:4px;height:22px;background:#7c5234;box-shadow:4px 8px 0 0 #694429,-3px 14px 0 0 #694429;}
+.j-gema-tierra{position:absolute;top:12px;width:10px;height:10px;background:var(--gc,#7dd3fc);box-shadow:inset 2px 2px 0 rgba(255,255,255,.7),0 0 8px var(--gc,#7dd3fc);transform:rotate(45deg);}
+
+/* --- Búnker subterráneo multinivel --- */
+.j-bunker{position:relative;width:100%;display:flex;flex-direction:column;z-index:9;}
+.j-nivel-bunker{
+  position:relative;width:100%;height:208px;flex-shrink:0;overflow:visible;
+  background:
+    repeating-linear-gradient(90deg,rgba(255,255,255,.025) 0 28px,transparent 28px 56px),
+    repeating-linear-gradient(180deg,rgba(0,0,0,.09) 0 22px,transparent 22px 44px),
+    linear-gradient(180deg,#4d362d 0%,#5e4236 60%,#4a332a 100%);
+}
+.j-nivel-bunker.tema-refugio{
+  background:
+    repeating-linear-gradient(90deg,rgba(255,255,255,.025) 0 32px,transparent 32px 64px),
+    repeating-linear-gradient(180deg,rgba(0,0,0,.12) 0 24px,transparent 24px 48px),
+    linear-gradient(180deg,#2d354c 0%,#39425e 58%,#2a3146 100%);
+}
+.j-nivel-bunker.tema-cristal{
+  background:
+    repeating-linear-gradient(90deg,rgba(255,255,255,.025) 0 30px,transparent 30px 60px),
+    linear-gradient(180deg,#392d4a 0%,#493a5e 58%,#332843 100%);
+}
+.j-bunker-pared-izq,.j-bunker-pared-der{
+  position:absolute;top:0;bottom:0;width:22px;z-index:4;pointer-events:none;
+  background:repeating-linear-gradient(180deg,#6e4e3a 0 18px,#5b3f2e 18px 22px,#7a5741 22px 40px,#5b3f2e 40px 44px);
+  box-shadow:inset 0 0 0 2px #3b271c;
+}
+.j-bunker-pared-izq{left:0;}
+.j-bunker-pared-der{right:0;}
+.j-bunker-techo{
+  position:absolute;left:22px;right:22px;top:0;height:14px;z-index:4;pointer-events:none;
+  background:linear-gradient(180deg,#8c5c3e 0%,#6f462d 100%);
+  border-bottom:3px solid #482c1c;
+  box-shadow:0 4px 10px rgba(0,0,0,.28);
+}
+
+/* Escalera continua del búnker */
+.j-escalera-hueco{position:absolute;left:3.5%;top:0;bottom:0;width:54px;z-index:5;pointer-events:none;background:rgba(20,12,10,.32);border-left:3px solid rgba(138,90,59,.6);border-right:3px solid rgba(138,90,59,.6);}
+.j-escalera{position:absolute;left:12px;right:12px;top:0;bottom:0;background:repeating-linear-gradient(180deg,transparent 0 10px,#e0b07c 10px 14px);border-left:4px solid #c68e58;border-right:4px solid #c68e58;}
+.j-farol-escalera{position:absolute;right:-14px;top:24px;width:10px;height:14px;background:#ffe594;border:2px solid #6b462d;box-shadow:0 0 18px 4px rgba(255,220,120,.45);}
+
+/* Lámparas de cultivo kawaii */
+.j-lampara-cultivo{position:absolute;top:14px;width:28px;height:14px;transform:translateX(-50%);z-index:5;pointer-events:none;background:#f3b6c6;border:2px solid #7a4c5b;border-radius:4px 4px 0 0;box-shadow:0 -6px 0 -4px #7a4c5b;}
+.j-lampara-cultivo::before{content:"";position:absolute;left:4px;right:4px;bottom:-4px;height:5px;background:#fff5ba;box-shadow:0 0 16px 6px rgba(255,240,165,.42);}
+.j-lampara-cultivo::after{content:"";position:absolute;left:50%;top:14px;width:96px;height:130px;transform:translateX(-50%);background:radial-gradient(ellipse at top,rgba(255,242,178,.2) 0%,rgba(255,242,178,0) 72%);animation:j-luz 4.6s ease-in-out infinite;animation-delay:var(--ld,0s);}
+@keyframes j-luz{0%,100%{opacity:.78}50%{opacity:1}}
+
+/* Placa pixel del nivel */
+.j-placa-nivel{
+  position:absolute;right:34px;top:20px;z-index:6;pointer-events:none;
+  background:#f3d7b8;color:#5f3a26;border:2px solid #9c6b49;border-radius:4px;
+  padding:3px 9px;font-family:"Silkscreen",monospace;font-size:10px;font-weight:700;letter-spacing:.02em;
+  box-shadow:0 3px 0 #70492e,0 6px 12px rgba(0,0,0,.22);
+}
+
+/* Decoración pixel-art de los niveles */
+.j-enredadera{position:absolute;top:14px;width:14px;height:46px;z-index:3;pointer-events:none;background:#6ec274;box-shadow:6px 12px 0 -2px #52a65a,-4px 20px 0 -3px #8be08e,4px 30px 0 -4px #52a65a;}
+.j-ojo-buey{position:absolute;top:46px;width:36px;height:36px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff7d1 0%,#ffd89b 58%,#f4b183 100%);border:4px solid #8c5c3e;box-shadow:inset 0 0 0 2px #5a3824,0 0 18px rgba(255,216,155,.22);z-index:2;pointer-events:none;}
+.j-ojo-buey::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:#8c5c3e;transform:translateX(-50%);}
+.j-estante-semillas{position:absolute;left:15%;top:54px;width:54px;height:8px;background:#a36d49;border-bottom:3px solid #6e452b;z-index:3;pointer-events:none;box-shadow:8px -10px 0 0 #ffb7d5,22px -12px 0 0 #a7f3d0,36px -10px 0 0 #fde68a;}
+.j-regadera{position:absolute;right:11%;bottom:44px;width:20px;height:14px;background:#7dd3fc;border:2px solid #0369a1;z-index:5;pointer-events:none;box-shadow:-6px -4px 0 -2px #7dd3fc;}
+.j-tuberia{position:absolute;left:22px;right:22px;top:30px;height:8px;background:linear-gradient(180deg,#d99b66,#9c6238);border-top:2px solid #f3c496;border-bottom:2px solid #59331a;z-index:2;opacity:.55;pointer-events:none;}
+.j-seta-glow{position:absolute;bottom:44px;width:18px;height:12px;background:#7ef2d4;border-radius:8px 8px 2px 2px;box-shadow:0 0 14px rgba(126,242,212,.55),inset 3px 2px 0 #d1fae5;z-index:5;pointer-events:none;}
+.j-seta-glow::after{content:"";position:absolute;left:6px;top:12px;width:6px;height:8px;background:#d1fae5;}
+.j-cristal-pared{position:absolute;top:52px;width:12px;height:20px;background:var(--cc,#f9a8d4);clip-path:polygon(50% 0%,100% 35%,80% 100%,20% 100%,0% 35%);box-shadow:0 0 14px var(--cc,#f9a8d4);z-index:2;opacity:.85;pointer-events:none;}
+.j-luciernaga{position:absolute;width:6px;height:6px;background:#fef08a;box-shadow:0 0 10px 3px rgba(254,240,138,.75);z-index:7;pointer-events:none;animation:j-luciernaga 8s ease-in-out infinite;}
+.j-luciernaga-1{left:40%;top:80px;}
+.j-luciernaga-2{left:72%;top:64px;animation-delay:-3.5s;}
+@keyframes j-luciernaga{0%,100%{transform:translate(0,0);opacity:.4}50%{transform:translate(18px,-16px);opacity:1}}
+
+/* Bancal del búnker donde se apoyan las plantas */
+.j-bancal-bunker{position:absolute;left:22px;right:22px;bottom:0;height:44px;z-index:6;pointer-events:none;}
+.j-bancal-bunker-tierra{position:absolute;left:9%;right:2%;bottom:0;height:32px;background:linear-gradient(180deg,#8d5e41 0%,#6e462f 100%);border-top:4px solid #a97653;box-shadow:inset 0 4px 0 rgba(255,220,180,.15);}
+.j-bancal-bunker-borde{position:absolute;left:9%;right:2%;bottom:32px;height:10px;background:repeating-linear-gradient(90deg,#90c97e 0 14px,#7ab86b 14px 28px);border-top:2px solid #b4e6a3;}
+.j-fila-bunker{position:absolute;inset:0;z-index:12;pointer-events:none;}
+.j-fila-bunker .j-planta{bottom:30px;pointer-events:auto;}
+
+/* Forjado entre niveles */
+.j-forjado-bunker{
+  position:relative;width:100%;height:16px;flex-shrink:0;z-index:7;
+  background:repeating-linear-gradient(90deg,#5c4033 0 24px,#4a3328 24px 48px);
+  border-top:3px solid #7d5744;border-bottom:3px solid #2b1d17;
+}
+
+/* Lecho de roca inferior continuo (sin espacios vacíos) */
+.j-lecho-roca{
+  position:relative;width:100%;flex:1;min-height:68px;display:flex;align-items:center;justify-content:center;padding:18px 24px;
+  background:
+    repeating-linear-gradient(90deg,rgba(255,255,255,.02) 0 36px,transparent 36px 72px),
+    linear-gradient(180deg,#35251f 0%,#261b18 55%,#1b1311 100%);
+  border-top:4px solid #4e372d;
+}
+.j-roca-gema{position:absolute;top:18px;width:10px;height:10px;background:var(--gc,#7dd3fc);transform:rotate(45deg);box-shadow:0 0 10px var(--gc,#7dd3fc);opacity:.8;}
+.j-lecho-cartel{font-size:11.5px;color:#b89e90;background:rgba(24,16,14,.55);border:1px solid rgba(184,158,144,.22);padding:5px 14px;border-radius:999px;letter-spacing:.02em;}
+
+/* Plantas y tooltips */
+.j-planta{position:absolute;transform:translateX(-50%);background:none;border:none;padding:0;margin:0;cursor:pointer;transform-origin:bottom center;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;width:82px;height:116px;outline:none;}
+.j-planta-wrap{position:relative;display:block;line-height:0;transform:scale(var(--escala,1));transform-origin:bottom center;animation:j-balanceo var(--bob,4s) ease-in-out infinite;animation-delay:var(--delay,0s);filter:drop-shadow(0 2px 0 rgba(40,30,20,.14));transition:filter .2s ease;}
+.j-planta:hover{z-index:60 !important;}
+.j-planta:hover .j-planta-wrap,.j-planta:focus-visible .j-planta-wrap{animation-play-state:paused;transform:scale(calc(var(--escala,1) * 1.1)) translateY(-6px);filter:drop-shadow(0 10px 8px rgba(30,20,15,.26));}
+.j-planta:focus-visible{outline:2px solid #f6b6cf;outline-offset:4px;border-radius:10px;}
+@keyframes j-balanceo{0%,100%{transform:scale(var(--escala,1)) rotate(-1.2deg)}50%{transform:scale(var(--escala,1)) rotate(1.4deg) translateY(-1px)}}
+.j-planta .planta-jardin{width:82px !important;height:102px !important;display:block;image-rendering:pixelated;image-rendering:crisp-edges;filter:none;}
+.j-planta.fase-brote .planta-jardin{filter:saturate(.9) brightness(1.02);}
+.j-planta.fase-totalmenteFlorecida .planta-jardin{filter:saturate(1.12) brightness(1.04) drop-shadow(0 0 6px rgba(255,240,180,.45));}
+.j-sombra{position:absolute;bottom:2px;left:50%;transform:translateX(-50%);width:var(--sombra,34px);height:10px;border-radius:50%;background:radial-gradient(ellipse at center,rgba(45,30,22,var(--sombra-op,.26)) 0%,rgba(45,30,22,0) 72%);z-index:0;pointer-events:none;}
+.j-sparkle{position:absolute;width:8px;height:8px;pointer-events:none;background:#fff6a9;transform:rotate(45deg);box-shadow:0 0 8px rgba(255,245,170,.9);animation:j-sparkle 1.8s ease-in-out infinite;z-index:3;}
+.j-sparkle::before,.j-sparkle::after{content:"";position:absolute;background:#fff6a9;border-radius:1px;}
+.j-sparkle::before{left:3px;top:-3px;width:2px;height:14px;}.j-sparkle::after{left:-3px;top:3px;width:14px;height:2px;}
+.j-sparkle-a{top:6px;right:10px;animation-delay:0s;}.j-sparkle-b{top:26px;left:6px;transform:rotate(45deg) scale(.7);animation-delay:-.6s;}.j-sparkle-c{top:0;left:24px;transform:rotate(45deg) scale(.55);animation-delay:-1.1s;}
+@keyframes j-sparkle{0%,100%{opacity:.2;transform:rotate(45deg) scale(.6)}50%{opacity:1;transform:rotate(45deg) scale(1)}}
+
+.j-tooltip{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%) translateY(6px) scale(.96);background:linear-gradient(180deg,#fffaf4 0%,#fff1e3 100%);color:#6a4a3a;border:2px solid #e7c9ad;border-radius:12px;padding:9px 12px 8px;min-width:160px;text-align:center;box-shadow:0 8px 18px rgba(40,25,18,.28),0 2px 0 #f6dfc9 inset;opacity:0;visibility:hidden;pointer-events:none;z-index:80;transition:opacity .16s ease,transform .16s ease,visibility .16s;}
+.j-tooltip::after{content:"";position:absolute;left:50%;top:100%;width:10px;height:10px;background:#fff1e3;border-right:2px solid #e7c9ad;border-bottom:2px solid #e7c9ad;transform:translateX(-50%) translateY(-6px) rotate(45deg);}
+.j-planta:hover .j-tooltip,.j-planta:focus-visible .j-tooltip{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0) scale(1);}
+.j-tooltip-nombre{display:block;font-weight:800;font-size:13px;color:#6b422f;margin-bottom:3px;}
+.j-tooltip-meta{display:block;font-size:11px;color:#8a6757;line-height:1.35;}
+.j-tooltip-fase{display:inline-block;margin-top:6px;font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px;background:#f3e5d8;color:#8a6552;}
+.j-tooltip-fase.j-fase-brote{background:#e8f6df;color:#5f8f58;}
+.j-tooltip-fase.j-fase-pequena,.j-tooltip-fase.j-fase-pequeña{background:#edf8d8;color:#6e9a45;}
+.j-tooltip-fase.j-fase-florecida{background:#ffeecf;color:#c47a3a;}
+.j-tooltip-fase.j-fase-totalmenteFlorecida{background:#ffe2ef;color:#c45f8a;}
+
+.j-vacio{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;padding-bottom:84px;z-index:12;}
+.j-vacio-cartel{background:rgba(255,250,244,.9);border:2px solid #ecd7c2;border-radius:16px;padding:16px 20px;text-align:center;color:#7a5a48;max-width:340px;box-shadow:0 10px 24px rgba(90,60,40,.12);}
+.j-vacio-semilla{display:block;width:16px;height:16px;background:#b8895f;border-radius:50% 50% 50% 0;transform:rotate(-45deg);margin:0 auto 10px;box-shadow:inset 3px 3px 0 #d6a87e;}
+.j-vacio-titulo{margin:0;font-weight:800;font-size:16px;color:#6d4a3a;}
+.j-vacio-txt{margin:6px 0 0;font-size:13px;line-height:1.45;color:#8a6a5a;}
+
+.j-mariposa{position:absolute;width:10px;height:8px;z-index:12;pointer-events:none;}
+.j-mariposa::before,.j-mariposa::after{content:"";position:absolute;top:0;width:8px;height:8px;background:#ffbfd6;border-radius:50% 50% 2px 50%;}
+.j-mariposa::before{left:-4px;transform:rotate(-20deg);transform-origin:right center;animation:j-ala .35s ease-in-out infinite alternate;}
+.j-mariposa::after{right:-4px;transform:scaleX(-1) rotate(-20deg);transform-origin:left center;animation:j-ala .35s ease-in-out infinite alternate-reverse;background:#ffd3e4;}
+.j-mariposa-1{left:22%;top:36%;animation:j-vuelo 14s ease-in-out infinite;}
+.j-mariposa-2{right:24%;top:44%;animation:j-vuelo 16s ease-in-out infinite -6s;transform:scale(.8);}
+@keyframes j-ala{from{transform:rotate(-20deg) scaleY(1)}to{transform:rotate(20deg) scaleY(.6)}}
+@keyframes j-vuelo{0%,100%{transform:translate(0,0)}25%{transform:translate(30px,-18px)}50%{transform:translate(8px,-8px)}75%{transform:translate(-24px,-22px)}}
+
+/* Modo nocturno del jardín cuando el tema oscuro está activo */
+[data-tema="oscuro"] .jardin-coleccion-header{
+  background:linear-gradient(180deg,#161b33 0%,#1d2342 100%);
+  border-bottom-color:#2c355e;
+}
+[data-tema="oscuro"] .jardin-coleccion-header .eyebrow{color:#86efac;}
+[data-tema="oscuro"] .jardin-coleccion-titulo{color:#f1f5f9;}
+[data-tema="oscuro"] .jardin-coleccion-sub{color:#94a3b8;}
+[data-tema="oscuro"] .jardin-resumen-mini{color:#94a3b8;}
+[data-tema="oscuro"] .jardin-resumen-mini strong{color:#f8fafc;}
+[data-tema="oscuro"] .j-superficie{background:#12162b;}
+[data-tema="oscuro"] .j-cielo{
+  background:
+    radial-gradient(2px 2px at 12% 24%,#fff 80%,transparent 100%),
+    radial-gradient(2px 2px at 26% 16%,#fef08a 80%,transparent 100%),
+    radial-gradient(1.5px 1.5px at 41% 32%,#fff 80%,transparent 100%),
+    radial-gradient(2px 2px at 56% 18%,#bae6fd 80%,transparent 100%),
+    radial-gradient(1.5px 1.5px at 67% 36%,#fff 80%,transparent 100%),
+    radial-gradient(2px 2px at 84% 28%,#fef08a 80%,transparent 100%),
+    radial-gradient(ellipse 45% 40% at 80% 24%,rgba(226,232,240,.22) 0%,transparent 70%),
+    linear-gradient(180deg,#0b1026 0%,#171e3d 52%,#23294d 100%);
+}
+[data-tema="oscuro"] .j-sol{
+  background:radial-gradient(circle at 35% 35%,#ffffff 0%,#e2e8f0 55%,#cbd5e1 100%);
+  box-shadow:0 0 0 8px rgba(226,232,240,.14),0 0 36px rgba(186,230,253,.45);
+}
+[data-tema="oscuro"] .j-sol-halo{background:radial-gradient(circle,rgba(226,232,240,.26) 0%,transparent 70%);}
+[data-tema="oscuro"] .j-nube{opacity:.22;filter:brightness(.7);}
+[data-tema="oscuro"] .j-pajaro{opacity:.25;color:#94a3b8;}
+[data-tema="oscuro"] .j-colinas-lejos{filter:brightness(.48) saturate(.8) hue-rotate(15deg);}
+[data-tema="oscuro"] .j-colinas-medio{filter:brightness(.55) saturate(.85);}
+[data-tema="oscuro"] .j-colinas-cerca{filter:brightness(.62) saturate(.9);}
+[data-tema="oscuro"] .j-arboles{filter:brightness(.65) saturate(.9);}
+[data-tema="oscuro"] .j-cesped{background:linear-gradient(180deg,#4c8c5b 0%,#396e47 45%,#2c5738 100%);box-shadow:inset 0 6px 0 #5ea66d,inset 0 -6px 0 #23472d;}
+[data-tema="oscuro"] .j-cesped-borde{filter:brightness(.72) saturate(.9);}
+[data-tema="oscuro"] .j-mariposa::before,[data-tema="oscuro"] .j-mariposa::after{background:#fef08a;box-shadow:0 0 8px rgba(254,240,138,.8);}
+
+@media (max-width:900px){.jardin-coleccion-header{padding:18px 18px 12px;}.j-cartel{right:2%;transform:scale(.9);transform-origin:bottom right;}.j-planta{width:70px;}}
+@media (max-width:700px){.j-colinas-lejos{opacity:.8;}.j-arboles .j-arbol:nth-child(2),.j-arboles .j-arbol:nth-child(4){display:none;}.j-cartel{display:none;}.j-nube-2{display:none;}.j-camino{left:36%;width:120px;}.j-planta{width:58px;height:102px;}.j-planta .planta-jardin{width:64px !important;height:80px !important;}.j-tooltip{min-width:140px;}.j-ojo-buey,.j-estante-semillas{display:none;}}
+@media (max-width:520px){.j-planta{width:50px;}.j-sol{width:46px;height:46px;right:10%;}.jardin-coleccion-header{flex-direction:column;align-items:flex-start;}}
+`;
+  if (document.head) document.head.appendChild(style);
+}
+
+function abrirFichaJardin(lunes) {
+  const p = (datosJardin().coleccion || []).find((x) => x.lunes === lunes);
+  if (!p) return;
+  const especie = especieJardin(p.especie);
+  const fin = p.fin || sumarDias(p.lunes, 6);
+  const campos = `<div class="ficha-jardin">
+    <div class="ficha-jardin-ilu">${plantaSvg({ especie, fase: 'florecida', floracion: p.floracion || 0, cls: 'jardin-sprite-ficha' })}</div>
+    <div class="ficha-jardin-datos">
+      <h3>${esc(especie.nombre)}</h3>
+      <p class="ficha-jardin-desc">${esc(especie.descripcion)}</p>
+      <dl>
+        <div><dt>Semana en la que se consiguió</dt><dd>Del ${esc(fmtClaveCorta(p.lunes))} al ${esc(fmtClaveCorta(fin))}</dd></div>
+        <div><dt>Horas estudiadas esa semana</dt><dd>${esc(formatearHoras(p.horas))}</dd></div>
+        <div><dt>Fecha de obtención</dt><dd>${esc(fmtClaveCorta(p.fechaObtencion || fin))}</dd></div>
+        <div><dt>Fase</dt><dd>${esc(NOMBRES_FASE_JARDIN.florecida)}</dd></div>
+        ${p.logroNombre ? `<div><dt>Esfuerzo especial</dt><dd>✦ ${esc(p.logroNombre)}</dd></div>` : ''}
+      </dl>
+    </div>
+  </div>`;
+  // Propio en vez de abrirModal(): las fichas son solo informativas y no
+  // ofrecen botón de guardar.
+  $('#modal-titulo').textContent = `✿ ${especie.nombre}`;
+  $('#modal-form').innerHTML = campos;
+  $('#modal-borrar').hidden = true;
+  $('#modal-guardar').hidden = true;
+  $('#modal-cancelar').textContent = 'Cerrar';
+  $('#modal-cancelar').onclick = cerrarModal;
+  $('#modal-fondo').onclick = (ev) => {
+    if (ev.target === $('#modal-fondo')) cerrarModal();
+  };
+  $('#modal-fondo').hidden = false;
+}
+
 /* --------------------------------------------------------------- arranque */
 
 function enlazarInterfaz() {
+  const navLateral = $('#lateral-nav');
+  const btnMenuLogo = $('#btn-menu-logo');
+  const btnMenuActual = $('#menu-actual');
+  const alternarNav = () => {
+    if (!navLateral) return;
+    const abierto = navLateral.classList.toggle('abierto');
+    if (btnMenuLogo) btnMenuLogo.setAttribute('aria-expanded', abierto ? 'true' : 'false');
+  };
+  if (btnMenuLogo) btnMenuLogo.onclick = alternarNav;
+  if (btnMenuActual) btnMenuActual.onclick = alternarNav;
+
   $$('.menu-item').forEach((b) => {
     b.onclick = () => {
       estado.vista = b.dataset.vista || 'hoy';
+      if (navLateral) navLateral.classList.remove('abierto');
+      if (btnMenuLogo) btnMenuLogo.setAttribute('aria-expanded', 'false');
       pintar();
     };
   });
@@ -6929,354 +8249,35 @@ function enlazarInterfaz() {
   if (buscar) buscar.onclick = abrirPaleta;
   const enfoque = $('#btn-enfoque');
   if (enfoque) enfoque.onclick = alternarEnfoquePanel;
-  const btnTutorial = $('#btn-tutorial');
-  if (btnTutorial) btnTutorial.onclick = () => iniciarTutorial(true);
+  const temaRapido = $('#btn-tema-rapido');
+  if (temaRapido) {
+    temaRapido.onclick = () => {
+      const siguiente = temaActual() === 'oscuro' ? 'claro' : 'oscuro';
+      const valor = aplicarTema(siguiente);
+      try { localStorage.setItem('uni-tema', valor); } catch { /* sin almacenamiento */ }
+      if (estado.vista === 'ajustes') pintarAjustes();
+    };
+  }
   document.addEventListener('keydown', manejarAtajos);
+  // El jardín cambia de semilla cada lunes y reacciona a los días sin estudiar,
+  // aunque la app se quede abierta: se reevalúa al volver a la pestaña y cada hora.
+  let ultimoDiaJardin = hoyClave();
+  const vigilarJardin = () => {
+    if (hoyClave() !== ultimoDiaJardin) {
+      ultimoDiaJardin = hoyClave();
+      cargarSiVale(true);
+    } else {
+      sincronizarJardin();
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) vigilarJardin();
+  });
+  setInterval(vigilarJardin, 60 * 60 * 1000);
   actualizarBotonEnfoque();
 }
 
-
-/* ---------------------------------------------------------------- tutorial */
-const TUTORIAL_CLAVE = 'unicalender_tutorial_visto';
-
-function pasosTutorial() {
-  return [
-    {
-      selector: '.marca',
-      titulo: '¡Hola! Bienvenido a UniCalendario 🎓',
-      texto: 'Este es tu espacio para organizar clases, tareas y estudio. Por defecto todo se guarda en este equipo: sin cuentas ni publicación en la nube. Te lo enseño en un minuto.',
-    },
-    {
-      selector: '#btn-nube',
-      titulo: 'Conectar el móvil (opcional)',
-      texto: 'Pulsa ☁ Nube → Crear cuenta con email y contraseña; después Inicia sesión con lo mismo en el móvil o en otro PC. Así ves el mismo calendario aunque este ordenador esté apagado. Sin cuenta, la app sigue siendo 100 % local.',
-    },
-    {
-      selector: '.menu-item[data-vista="calendario"]',
-      vista: 'calendario',
-      titulo: 'Calendario',
-      texto: 'Aquí ves tu semana, mes o año. Puedes crear tareas pinchando en un hueco y revisar tus clases y entregas.',
-    },
-    {
-      selector: '.menu-item[data-vista="tareas"]',
-      vista: 'tareas',
-      titulo: 'Primero tus asignaturas',
-      texto: 'Crea tus asignaturas aquí: nombre, color y semestre. Después puedes entrar en cada una para ver sus temas y tareas.',
-    },
-    {
-      selector: '#btn-anadir',
-      vista: 'calendario',
-      titulo: 'Tareas a mano',
-      texto: 'Pulsa «+ Añadir» (o la tecla N) para crear una tarea: título, asignatura, fecha, hora, duración y prioridad. También puedes pinchar directamente en un hueco del calendario.',
-    },
-    {
-      selector: '#sembrar2',
-      vista: 'ajustes',
-      titulo: 'Tareas en grandes bloques',
-      texto: 'En Ajustes, «Regenerar desde el horario» crea de golpe objetivos y repasos a partir de tus clases. Marca «auto»: no toca las tareas que has escrito tú y puedes borrarlas todas de una vez.',
-    },
-    {
-      selector: '#url-universidad',
-      vista: 'ajustes',
-      titulo: 'El horario de tu universidad',
-      texto: 'Pega aquí la URL iCal pública de tu centro (o usa Google Calendar) y guarda: las clases se filtran por tus asignaturas activas. Con ↻ Refrescar traes los cambios. En modo nube, refrescar se hace desde la app de escritorio.',
-    },
-    {
-      selector: '#marca-sub',
-      titulo: 'Tu calendario, a tu gusto',
-      texto: 'En Ajustes → Apariencia puedes cambiar el nombre que aparece aquí arriba: «Mi calendario», «2º DAW», lo que quieras. El nombre se guarda y también se sincroniza si usas la nube.',
-    },
-    {
-      selector: '.menu-item[data-vista="hoy"]',
-      vista: 'hoy',
-      titulo: 'Hoy',
-      texto: 'Un resumen rápido de lo que toca hoy: tareas pendientes, clases y lo importante del día.',
-    },
-    {
-      selector: '.menu-item[data-vista="metas"]',
-      vista: 'metas',
-      titulo: 'Metas',
-      texto: 'Define objetivos grandes y hábitos de estudio. Sirve para ver el rumbo, no solo las tareas sueltas.',
-    },
-    {
-      selector: '.menu-item[data-vista="progreso"]',
-      vista: 'progreso',
-      titulo: 'Progreso',
-      texto: 'Mide cómo vas: horas, notas, racha y constancia. Te ayuda a detectar si vas al día.',
-    },
-    {
-      selector: '#btn-buscar',
-      titulo: 'Buscar y enfoque',
-      texto: 'Con Buscar (Ctrl+K) encuentras tareas, clases o asignaturas al momento. Con Enfoque activas un temporizador de concentración.',
-    },
-    {
-      selector: '#btn-refrescar',
-      titulo: 'Refrescar horario',
-      texto: 'Si conectas un iCal de tu universidad o Google, este botón vuelve a descargar los cambios. Tus datos se guardan en local.',
-    },
-    {
-      selector: '.contenido',
-      vista: 'ajustes',
-      titulo: 'Todo listo',
-      texto: 'Puedes volver a ver este tutorial cuando quieras desde el botón "? Tutorial". En Ajustes está el nombre de tu calendario y la versión de la app. ¡A por la semana!',
-    },
-  ];
-}
-
-let tutorialEstado = { indice: 0, pasos: [], activo: false };
-
-function iniciarTutorial(manual = false) {
-  tutorialEstado = { indice: 0, pasos: pasosTutorial(), activo: true };
-  const fondo = $('#tutorial-fondo');
-  if (!fondo) return;
-  fondo.hidden = false;
-  pintarPasoTutorial();
-}
-
-function cerrarTutorial(marcarVisto = true) {
-  const fondo = $('#tutorial-fondo');
-  if (fondo) fondo.hidden = true;
-  tutorialEstado.activo = false;
-  if (marcarVisto) {
-    try { localStorage.setItem(TUTORIAL_CLAVE, '1'); } catch {}
-  }
-}
-
-function pintarPasoTutorial() {
-  const { pasos, indice } = tutorialEstado;
-  const paso = pasos[indice];
-  if (!paso) return cerrarTutorial();
-
-  if (paso.vista && estado.vista !== paso.vista) {
-    estado.vista = paso.vista;
-    pintar();
-  }
-
-  const total = pasos.length;
-  $('#tutorial-paso').textContent = `Paso ${indice + 1} de ${total}`;
-  $('#tutorial-titulo').textContent = paso.titulo;
-  $('#tutorial-texto').textContent = paso.texto;
-  $('#tutorial-atras').style.visibility = indice === 0 ? 'hidden' : 'visible';
-  $('#tutorial-siguiente').textContent = indice === total - 1 ? 'Empezar' : 'Siguiente';
-
-  posicionarTutorial(paso.selector);
-}
-
-function posicionarTutorial(selector) {
-  const foco = $('#tutorial-foco');
-  const card = $('#tutorial-card');
-  const objetivo = selector ? document.querySelector(selector) : null;
-  if (!foco || !card) return;
-
-  if (!objetivo) {
-    foco.style.opacity = '0';
-    card.style.top = '50%';
-    card.style.left = '50%';
-    card.style.transform = 'translate(-50%, -50%)';
-    return;
-  }
-
-  const r = objetivo.getBoundingClientRect();
-  const pad = 8;
-  foco.style.opacity = '1';
-  foco.style.top = Math.max(8, r.top - pad) + 'px';
-  foco.style.left = Math.max(8, r.left - pad) + 'px';
-  foco.style.width = Math.min(window.innerWidth - 16, r.width + pad * 2) + 'px';
-  foco.style.height = Math.min(window.innerHeight - 16, r.height + pad * 2) + 'px';
-
-  card.style.transform = 'none';
-  const cardW = Math.min(380, window.innerWidth - 32);
-  const espacioDerecha = window.innerWidth - r.right;
-  const espacioIzquierda = r.left;
-  const espacioAbajo = window.innerHeight - r.bottom;
-
-  let top;
-  let left;
-  if (espacioDerecha > cardW + 40) {
-    left = r.right + 20;
-    top = Math.min(window.innerHeight - 260, Math.max(16, r.top - 10));
-  } else if (espacioIzquierda > cardW + 40) {
-    left = r.left - cardW - 20;
-    top = Math.min(window.innerHeight - 260, Math.max(16, r.top - 10));
-  } else if (espacioAbajo > 220) {
-    left = Math.min(window.innerWidth - cardW - 16, Math.max(16, r.left));
-    top = r.bottom + 20;
-  } else {
-    left = Math.min(window.innerWidth - cardW - 16, Math.max(16, r.left));
-    top = Math.max(16, r.top - 240);
-  }
-  card.style.left = left + 'px';
-  card.style.top = top + 'px';
-}
-
-function enlazarTutorial() {
-  const sig = $('#tutorial-siguiente');
-  const atras = $('#tutorial-atras');
-  const saltar = $('#tutorial-saltar');
-  if (sig) sig.onclick = () => {
-    if (tutorialEstado.indice >= tutorialEstado.pasos.length - 1) return cerrarTutorial(true);
-    tutorialEstado.indice += 1;
-    pintarPasoTutorial();
-  };
-  if (atras) atras.onclick = () => {
-    tutorialEstado.indice = Math.max(0, tutorialEstado.indice - 1);
-    pintarPasoTutorial();
-  };
-  if (saltar) saltar.onclick = () => cerrarTutorial(true);
-  document.addEventListener('keydown', (e) => {
-    if (!tutorialEstado.activo) return;
-    if (e.key === 'Escape') cerrarTutorial(true);
-    if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); sig && sig.click(); }
-    if (e.key === 'ArrowLeft') { e.preventDefault(); atras && atras.click(); }
-  });
-  window.addEventListener('resize', () => {
-    if (!tutorialEstado.activo) return;
-    const paso = tutorialEstado.pasos[tutorialEstado.indice];
-    if (paso) posicionarTutorial(paso.selector);
-  });
-}
-
-function maybeTutorialInicial() {
-  try {
-    if (localStorage.getItem(TUTORIAL_CLAVE) === '1') return;
-  } catch { return; }
-  setTimeout(() => iniciarTutorial(false), 700);
-}
-
-function registrarSW() {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      /* sin SW la app sigue funcionando normal */
-    });
-  });
-}
-
-
-/* ------------------------------------------------------------------- nube */
-
-function estadoNubeTexto() {
-  const c = window.UniCloud;
-  if (!c) return 'Nube no disponible.';
-  if (!c.configured()) return 'Sin configurar. Pega la URL y anon key de Supabase.';
-  if (!c.signedIn()) return 'Configurado, pero sin sesión iniciada.';
-  const u = c.user();
-  const base = 'Sesión: ' + (u && u.email ? u.email : u.id);
-  const st = c.status === 'synced' ? ' (sincronizado)'
-    : c.status === 'syncing' ? ' (sincronizando...)'
-    : c.status === 'offline' ? ' (sin conexión, se guardará al volver)'
-    : c.status === 'error' ? ' (error: ' + (c.lastError || '') + ')'
-    : '';
-  return base + st;
-}
-
-function refrescarUiNube() {
-  const c = window.UniCloud;
-  const estado = $('#nube-estado');
-  const info = $('#nube-info');
-  const url = $('#nube-url');
-  const key = $('#nube-key');
-  if (!c) return;
-  if (url && !url.value) url.value = c.supabaseUrl || '';
-  if (key && !key.value) key.value = c.supabaseAnonKey || '';
-  if (estado) estado.textContent = c.status || '';
-  if (info) info.textContent = estadoNubeTexto();
-  const btn = $('#btn-nube');
-  if (btn) {
-    btn.textContent = c.signedIn() ? (c.status === 'offline' ? '☁ Offline' : '☁ Nube') : '☁ Nube';
-    btn.title = estadoNubeTexto();
-  }
-}
-
-async function abrirNube() {
-  const fondo = $('#nube-fondo');
-  if (!fondo) return;
-  refrescarUiNube();
-  fondo.hidden = false;
-}
-function cerrarNube() { const f = $('#nube-fondo'); if (f) f.hidden = true; }
-
-function enlazarNube() {
-  const btn = $('#btn-nube');
-  if (btn) btn.onclick = abrirNube;
-  const cerrar = $('#nube-cerrar');
-  if (cerrar) cerrar.onclick = cerrarNube;
-  const fondo = $('#nube-fondo');
-  if (fondo) fondo.addEventListener('click', (e) => { if (e.target === fondo) cerrarNube(); });
-
-  const guardarCfg = $('#nube-guardar-config');
-  if (guardarCfg) guardarCfg.onclick = () => {
-    const c = window.UniCloud;
-    if (!c) return;
-    c.setConfig($('#nube-url').value, $('#nube-key').value);
-    aviso('Configuración de nube guardada.', 'ok');
-    refrescarUiNube();
-  };
-
-  const login = $('#nube-login');
-  if (login) login.onclick = async () => {
-    const c = window.UniCloud; if (!c) return;
-    try {
-      c.setConfig($('#nube-url').value, $('#nube-key').value);
-      await c.signIn($('#nube-email').value.trim(), $('#nube-pass').value);
-      aviso('Sesión iniciada. Sincronizando...', 'ok');
-      refrescarUiNube();
-      if (window.UniCloudAdapter) {
-        await window.UniCloudAdapter.init();
-        await window.UniCloudAdapter.syncNow();
-        aplicarDatos(await api('/api/estado'));
-      }
-      refrescarUiNube();
-    } catch (e) { aviso(e.message, 'error'); refrescarUiNube(); }
-  };
-
-  const reg = $('#nube-registro');
-  if (reg) reg.onclick = async () => {
-    const c = window.UniCloud; if (!c) return;
-    try {
-      c.setConfig($('#nube-url').value, $('#nube-key').value);
-      const r = await c.signUp($('#nube-email').value.trim(), $('#nube-pass').value);
-      if (r && r.access_token) {
-        aviso('Cuenta creada y sesión iniciada.', 'ok');
-        if (window.UniCloudAdapter) { await window.UniCloudAdapter.init(); await window.UniCloudAdapter.syncNow(); aplicarDatos(await api('/api/estado')); }
-      } else {
-        aviso('Cuenta creada. Revisa tu email para confirmar (si está activado) y luego inicia sesión.', 'ok');
-      }
-      refrescarUiNube();
-    } catch (e) { aviso(e.message, 'error'); refrescarUiNube(); }
-  };
-
-  const logout = $('#nube-logout');
-  if (logout) logout.onclick = async () => {
-    const c = window.UniCloud; if (!c) return;
-    await c.signOut();
-    aviso('Sesión cerrada. Vuelves al modo local.', 'ok');
-    refrescarUiNube();
-  };
-
-  const sync = $('#nube-sync');
-  if (sync) sync.onclick = async () => {
-    const c = window.UniCloud; if (!c) return;
-    try {
-      if (!c.signedIn()) return aviso('Inicia sesión primero.', 'error');
-      await window.UniCloudAdapter.syncNow();
-      aplicarDatos(await api('/api/estado'));
-      aviso('Sincronizado.', 'ok');
-      refrescarUiNube();
-    } catch (e) { aviso(e.message, 'error'); refrescarUiNube(); }
-  };
-
-  if (window.UniCloud) window.UniCloud._onStatus = () => refrescarUiNube();
-  refrescarUiNube();
-}
-
 aplicarTemaInicial();
-enlazarNube();
-
 crearBlocDom();
 enlazarInterfaz();
 cargarSiVale();
-enlazarTutorial();
-maybeTutorialInicial();
-registrarSW();
-

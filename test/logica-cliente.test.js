@@ -141,6 +141,7 @@ const ctx = vm.createContext({
       ' graficoHorasSvg, abrirModalHoras, semillaSemana, FRASES_HORAS,' +
       ' aportesDeEstudio, tareasSinDuracion, rachaSemanas, semanasParaGrafico, ritmoSemanal,' +
       ' deltaSemanal, hitosCruzados, leyendaHoras, colorHoras, api, mutar,' +
+      ' miniObjetivosPorFecha, engancharMiniObjetivos,' +
       ' horasPorTipo, horasClasePorDia, clasesPorSemana, estudioCasaPorDia, estudioCasaPorSemana,' +
       ' serieClaseYCasa, graficoClasesSvg,' +
       ' gruposDeTareas, abrirTareasAsignatura, abrirTareasParte, partesDeAsignatura, todasLasPartes, porIdParte, opcionesParte,' +
@@ -511,7 +512,7 @@ test('el HTML de una fila marca las tareas atrasadas, de hoy y hechas', () => {
   assert.match(sinFecha, /sin fecha/);
 });
 
-test('las seis vistas se pintan sin petar y con contenido', async () => {
+test('las siete vistas se pintan sin petar y con contenido', async () => {
   const { api, document } = montarApp(estadoFalso());
   await tick();
   const datos = estadoFalso();
@@ -533,7 +534,7 @@ test('las seis vistas se pintan sin petar y con contenido', async () => {
   datos.progreso.objetivos[0] = { id: 'o1', total: 1, hechas: 1, porcentaje: 100 };
   api.estado.datos = datos;
 
-  for (const vista of ['hoy', 'calendario', 'metas', 'tareas', 'progreso', 'ajustes']) {
+  for (const vista of ['hoy', 'calendario', 'metas', 'tareas', 'progreso', 'jardin', 'ajustes']) {
     api.estado.vista = vista;
     assert.doesNotThrow(() => api.pintar(), `la vista ${vista} ha petado al pintarse`);
     const seccion = document.querySelector(`#vista-${vista}`);
@@ -1714,8 +1715,8 @@ test('clasesPorSemana agrupa las clases asistidas por semana', () => {
 test('estudioCasaPorDia y estudioCasaPorSemana cuentan solo tareas hechas con duración', () => {
   const { api } = montarApp(estadoFalso());
   const lunes = api.lunesDe(api.hoyClave());
-  const martes = api.sumarDias(api.hoyClave(), -1);
-  const miercoles = api.hoyClave();
+  const martes = api.sumarDias(lunes, 1);
+  const miercoles = api.sumarDias(lunes, 2);
   const datos = {
     eventos: [{ tipo: 'clase', inicio: Date.parse(`${martes}T10:00:00`), fin: Date.parse(`${martes}T11:00:00`), asistencia: { estado: 'si' } }],
     tareas: [
@@ -1726,11 +1727,9 @@ test('estudioCasaPorDia y estudioCasaPorSemana cuentan solo tareas hechas con du
     ],
   };
 
-  const porDia = api.estudioCasaPorDia(datos, { dias: 28 });
-  const martesFila = porDia.find((s) => s.clave === martes);
-  const miercolesFila = porDia.find((s) => s.clave === miercoles);
-  assert.ok(martesFila && martesFila.horas === 2, 'ni la clase ni la tarea sin duración');
-  assert.ok(miercolesFila && miercolesFila.horas === 0.5);
+  const porDia = api.estudioCasaPorDia(datos, { dias: 7 });
+  assert.strictEqual(porDia.find((s) => s.clave === martes).horas, 2, 'ni la clase ni la tarea sin duración');
+  assert.strictEqual(porDia.find((s) => s.clave === miercoles).horas, 0.5);
 
   const porSemana = api.estudioCasaPorSemana(datos, { semanas: 2 });
   assert.strictEqual(porSemana.find((s) => s.clave === lunes).horas, 2.5);
@@ -2711,6 +2710,35 @@ test('pintarBloc no rompe cuando no hay miniObjetivos', () => {
   const { api } = montarApp(estadoFalso());
   api.estado.datos = estadoFalso();
   assert.doesNotThrow(() => api.pintarBloc());
+});
+
+test('los pequeños objetivos con fecha aparecen en el calendario semanal y mensual', () => {
+  const datos = estadoFalso();
+  const fecha = '2026-10-14';
+  datos.miniObjetivos = [
+    { id: 'm1', titulo: 'EntregarPractica', fecha, hecha: false },
+    { id: 'm2', titulo: 'SinFecha', fecha: '', hecha: false },
+    { id: 'm3', titulo: 'Hecha', fecha, hecha: true },
+  ];
+  const { api, document } = montarApp(datos);
+  api.estado.datos = datos;
+  const porFecha = api.miniObjetivosPorFecha();
+  assert.deepStrictEqual([...porFecha.keys()], [fecha]);
+  assert.strictEqual(porFecha.get(fecha).length, 1);
+
+  api.estado.semana = '2026-10-12';
+  api.pintarCalendario();
+  const semana = document.querySelector('#vista-calendario').innerHTML;
+  assert.match(semana, /chip-dia es-objetivo/);
+  assert.match(semana, /data-mini-objetivo="m1"/);
+  assert.doesNotMatch(semana, /data-mini-objetivo="m3"/);
+
+  api.estado.modoCalendario = 'mes';
+  api.estado.mes = { anio: 2026, mes: 9 };
+  api.pintarCalendario();
+  const mes = document.querySelector('#vista-calendario').innerHTML;
+  assert.match(mes, /rotulo-objetivo/);
+  assert.match(mes, /con-objetivo/);
 });
 
 test('las tareas se agrupan por asignatura y, dentro, por subtema', () => {

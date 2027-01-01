@@ -397,6 +397,68 @@ function borrarAsignatura(datos, asignaturaId) {
   return { asignaturaId, borrada: true };
 }
 
+/**
+ * Horas de estudio pendientes hasta una fecha (inclusive).
+ *
+ * Cuenta tareas no hechas con fecha >= desde y <= hasta. Por defecto excluye
+ * exámenes y clases (su duración no es tiempo de estudio) y cuenta el resto.
+ * Devuelve total y desglose por asignatura.
+ *
+ * @param {object[]} tareas
+ * @param {string|Date|number} hasta  Fecha límite (AAAA-MM-DD, Date o ms)
+ * @param {{desde?: string|Date|number, asignaturaId?: string, excluirTipos?: string[]}} [opciones]
+ */
+function horasEstudioRestantes(tareas, hasta, opciones = {}) {
+  const aClave = (v) => {
+    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    if (typeof v === 'number') return new Date(v).toISOString().slice(0, 10);
+    const s = String(v || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+  };
+
+  const limite = aClave(hasta);
+  if (!limite) throw new Error('Fecha límite no válida (usa AAAA-MM-DD)');
+  const desde = opciones.desde == null ? null : aClave(opciones.desde);
+  if (opciones.desde != null && !desde) throw new Error('Fecha de inicio no válida (usa AAAA-MM-DD)');
+  const asignaturaId = opciones.asignaturaId || null;
+  const excluirTipos = new Set(opciones.excluirTipos || ['examen', 'clase']);
+
+  const pendientes = (Array.isArray(tareas) ? tareas : []).filter((t) => {
+    if (!t || t.hecha) return false;
+    const fecha = aClave(t.fecha);
+    if (!fecha) return false;
+    if (fecha > limite) return false;
+    if (desde && fecha < desde) return false;
+    if (asignaturaId && t.asignaturaId !== asignaturaId) return false;
+    if (excluirTipos.has(t.tipo)) return false;
+    return true;
+  });
+
+  const porAsignatura = {};
+  let minutos = 0;
+  for (const t of pendientes) {
+    const min = Number(t.duracionMin) || 0;
+    minutos += min;
+    const k = t.asignaturaId || 'sin-asignatura';
+    if (!porAsignatura[k]) {
+      porAsignatura[k] = { asignaturaId: t.asignaturaId || null, minutos: 0, horas: 0, tareas: 0, recuperaciones: 0 };
+    }
+    porAsignatura[k].minutos += min;
+    porAsignatura[k].tareas += 1;
+    if (t.recuperacionUid) porAsignatura[k].recuperaciones += 1;
+  }
+  for (const v of Object.values(porAsignatura)) v.horas = +(v.minutos / 60).toFixed(2);
+
+  return {
+    desde: desde || null,
+    hasta: limite,
+    minutos,
+    horas: +(minutos / 60).toFixed(2),
+    tareas: pendientes.length,
+    porAsignatura,
+  };
+}
+
 /** Las notas de todas las asignaturas, ya evaluadas, para pintar Progreso. */
 function evaluarTodas(datos, asignaturas) {
   return asignaturas.map((a) => ({
@@ -460,6 +522,7 @@ module.exports = {
   borrarAsignatura,
   evaluar,
   evaluarTodas,
+  horasEstudioRestantes,
   notaValida,
   pesoValido,
   formatea,

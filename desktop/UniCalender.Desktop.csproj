@@ -17,8 +17,15 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <ServidorExe Condition="'$(ServidorExe)' == ''">$(MSBuildProjectDirectory)\..\dist\UniCalender.Server.exe</ServidorExe>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="$(ServidorExe)" Condition="Exists('$(ServidorExe)')" LogicalName="UniCalender.Server.exe" />
+  </ItemGroup>
 </Project>

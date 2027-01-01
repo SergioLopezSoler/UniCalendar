@@ -3,14 +3,13 @@
 
 /**
  * Construye UniCalender para Windows:
- *   - dist/UniCalender.Server.exe  (Node SEA, backend local con assets embebidos)
- *   - dist/UniCalender.exe         (host de escritorio WebView2)
+ *   - dist/UniCalender.exe         (host WebView2 con el servidor Node SEA embebido)
  *
  * Requisitos: Node 20+, npx, y .NET 8 SDK (para el host de escritorio).
  *
  * Uso:
  *   node scripts/build-exe.js
- *   node scripts/build-exe.js --solo-servidor
+ *   node scripts/build-exe.js --solo-servidor   (solo genera dist/UniCalender.Server.exe)
  */
 
 const fs = require('node:fs');
@@ -74,15 +73,6 @@ function buildServidor() {
     'index.html',
     'app.js',
     'styles.css',
-    'manifest.webmanifest',
-    'sw.js',
-    'store-shared.js',
-    'cloud.js',
-    'cloud-adapter.js',
-    'icon-192.png',
-    'icon-512.png',
-    'icon-maskable-512.png',
-    'apple-touch-icon.png',
   ]) {
     assets[`public/${nombre}`] = path.join('public', nombre).replace(/\\/g, '/');
   }
@@ -139,6 +129,7 @@ function buildDesktop() {
     '-p:PublishSingleFile=true',
     '-p:IncludeNativeLibrariesForSelfExtract=true',
     '-p:EnableCompressionInSingleFile=true',
+    `-p:ServidorExe=${serverOut.replace(/\\/g, '/')}`,
     '-o', publishDir,
   ]);
 
@@ -171,10 +162,10 @@ function main() {
     buildDesktop();
   }
 
-  console.log('\nListo. Archivos en dist/:');
-  for (const nombre of ['UniCalender.exe', 'UniCalender.Server.exe']) {
-    const p = path.join(dist, nombre);
-    if (fs.existsSync(p)) console.log(` - ${nombre} (${(fs.statSync(p).size / 1024 / 1024).toFixed(1)} MB)`);
+  console.log('\nListo. Aplicación en dist/:');
+  const exe = path.join(dist, 'UniCalender.exe');
+  if (fs.existsSync(exe)) {
+    console.log(` - UniCalender.exe (${(fs.statSync(exe).size / 1024 / 1024).toFixed(1)} MB) · incluye el servidor embebido`);
   }
   console.log('Datos del usuario: %APPDATA%\\UniCalender (o carpeta data\\ junto al exe para modo portable).');
 }

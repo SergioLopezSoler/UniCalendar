@@ -10,12 +10,11 @@ const TIMEOUT_MS = 20000;
 const VENTANA_ANTES_MS = 45 * DIA_MS;
 const VENTANA_DESPUES_MS = 300 * DIA_MS;
 
-// URL publica de horario en formato iCal (opcional). Ejemplo UAL:
-// 'https://app.ual.es/api/academico/publico/alumnos/horarios/<ID>?grupos=...'
+// URL publica de horario en formato iCal (opcional). Ejemplo generico:
+// 'https://horarios.ejemplo.edu/api/horarios/<ID>'
 const UAL_URL = '';
 
-// Lista de ejemplo (asignaturas del Grado en Ingenieria Informatica UAL, Plan 2015).
-// Se exporta como referencia para tests/ejemplos, pero NO se carga por defecto.
+// Lista de asignaturas de ejemplo para tests/ejemplos; NO se carga por defecto.
 const ASIGNATURAS_POR_DEFECTO = [
   { id: 'arq', nombre: 'Arquitectura de Computadores', corto: 'Arquitectura', semestre: 1, color: '#7c9cff' },
   { id: 'isw', nombre: 'Ingeniería del Software', corto: 'Ing. Software', semestre: 1, color: '#b388ff' },
@@ -88,7 +87,7 @@ async function descargar(url, intentos = 3) {
     try {
       const respuesta = await fetch(url, {
         headers: {
-          'User-Agent': 'UniCalendario/1.0 (horario UAL + Google iCal)',
+          'User-Agent': 'UniCalender/1.0 (iCal feed)',
           // Sin esto, undici reutiliza un socket que el servidor ya ha cerrado por
           // su cuenta (el refresco va cada 30 min) y el siguiente falla en seco.
           Connection: 'close',
@@ -229,7 +228,7 @@ async function refrescar(config, dirCache, ahora = Date.now()) {
 
   eventos.sort((a, b) => a.inicio - b.inicio);
 
-  // El feed de la UAL solo devuelve hacia delante: si refrescar sobreescribiese
+  // El feed del campus solo devuelve hacia delante: si refrescar sobreescribiese
   // con lo nuevo, las clases de ayer desaparecerian del cache y con ellas su
   // asistencia marcada, que colgaria de un uid que ya no existe. Se fusiona con
   // lo ya guardado: los eventos pasados que la fuente ya no repite se conservan

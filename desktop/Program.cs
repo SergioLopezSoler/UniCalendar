@@ -1,6 +1,8 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Diagnostics;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace UniCalender.Desktop;
@@ -50,7 +52,7 @@ internal sealed class MainForm : Form
             string? serverExe = BuscarServidor();
             if (serverExe == null)
             {
-                MostrarError("No se encontró UniCalender.Server.exe junto a la aplicación.\n\nColoca UniCalender.exe y UniCalender.Server.exe en la misma carpeta.");
+                MostrarError("No se encontró el servidor local de UniCalender.\n\nVuelve a descargar UniCalender.exe o compílalo con npm run build:exe.");
                 return;
             }
 
@@ -122,7 +124,51 @@ internal sealed class MainForm : Form
         {
             if (File.Exists(c)) return c;
         }
-        return null;
+        return ExtraerServidorEmbebido();
+    }
+
+    private static string? ExtraerServidorEmbebido()
+    {
+        const string nombre = "UniCalender.Server.exe";
+        using var recurso = Assembly.GetExecutingAssembly().GetManifestResourceStream(nombre);
+        if (recurso is null) return null;
+
+        string carpeta = Path.Combine(DirDatos(), "runtime");
+        Directory.CreateDirectory(carpeta);
+        string destino = Path.Combine(carpeta, nombre);
+        string temporal = destino + ".tmp";
+
+        using (var fs = new FileStream(temporal, FileMode.Create, FileAccess.Write))
+        {
+            recurso.CopyTo(fs);
+        }
+        try
+        {
+            if (!File.Exists(destino) || !HuellaIgual(temporal, destino))
+            {
+                File.Move(temporal, destino, overwrite: true);
+            }
+            else
+            {
+                File.Delete(temporal);
+            }
+        }
+        catch (IOException)
+        {
+            // Otra instancia puede estar usando el servidor extraido: reutilizarlo.
+            try { File.Delete(temporal); } catch (IOException) { }
+            if (!File.Exists(destino)) throw;
+        }
+        return destino;
+    }
+
+    private static bool HuellaIgual(string a, string b)
+    {
+        if (new FileInfo(a).Length != new FileInfo(b).Length) return false;
+        using var sha = SHA256.Create();
+        using var fa = File.OpenRead(a);
+        using var fb = File.OpenRead(b);
+        return sha.ComputeHash(fa).SequenceEqual(sha.ComputeHash(fb));
     }
 
     private void IniciarServidor(string serverExe)
