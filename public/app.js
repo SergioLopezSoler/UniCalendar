@@ -5,6 +5,7 @@ const ZONA = 'Europe/Madrid';
 const estado = {
   datos: null,
   vista: 'calendario',
+  vistaPintada: null,
   modoCalendario: 'semana',
   semana: null,
   anio: null,
@@ -279,9 +280,8 @@ function aviso(mensaje, tipo = '', accion = null) {
   }
   $('#avisos').appendChild(caja);
   setTimeout(() => {
-    caja.style.opacity = '0';
-    caja.style.transition = 'opacity .3s';
-    setTimeout(() => caja.remove(), 320);
+    caja.classList.add('saliendo');
+    setTimeout(() => caja.remove(), 280);
   }, accion ? 10000 : tipo === 'error' ? 6500 : 3400);
 }
 
@@ -393,6 +393,7 @@ async function cargar(silencioso = false) {
   try {
     const datos = await api('/api/estado');
     aplicarDatos(datos);
+    maybeAbrirGuiaInicial();
     await sincronizarJardin();
   } catch (error) {
     if (!silencioso) aviso(`No se pudo cargar: ${error.message}`, 'error');
@@ -488,8 +489,15 @@ function pintar() {
   }
 
   document.body.classList.toggle('vista-jardin-activa', estado.vista === 'jardin');
-  $$('.vista').forEach((v) => v.classList.remove('activa'));
-  $(`#vista-${estado.vista}`).classList.add('activa');
+  const cambioVista = estado.vistaPintada !== estado.vista;
+  $$('.vista').forEach((v) => v.classList.remove('activa', 'uc-animar'));
+  const vistaActiva = $(`#vista-${estado.vista}`);
+  vistaActiva.classList.add('activa');
+  if (cambioVista) {
+    void vistaActiva.offsetWidth;
+    vistaActiva.classList.add('uc-animar');
+  }
+  estado.vistaPintada = estado.vista;
   $$('.menu-item').forEach((b) => b.classList.toggle('activo', b.dataset.vista === estado.vista));
   const nombreVista = { calendario: 'Calendario', hoy: 'Hoy', metas: 'Metas', tareas: 'Asignaturas', progreso: 'Progreso', jardin: 'Jardín', ajustes: 'Ajustes' }[estado.vista] || 'Calendario';
   const menuActualNombre = $('#menu-actual-nombre');
@@ -7040,6 +7048,10 @@ function manejarAtajos(ev) {
   if (!ev || !ev.key) return;
   const modal = $('#modal-fondo');
   if (modal && modal.hidden === false) return;
+  if (typeof guia !== 'undefined' && guia.abierta) {
+    if (ev.key === 'Escape') cerrarGuia();
+    return;
+  }
   const tecla = String(ev.key).toLowerCase();
   const activo = document.activeElement;
   const escribiendo = Boolean(activo && (activo.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(String(activo.tagName || ''))));
@@ -8258,6 +8270,13 @@ function enlazarInterfaz() {
       if (estado.vista === 'ajustes') pintarAjustes();
     };
   }
+  $$('[data-abrir-guia]').forEach((b) => { b.onclick = () => abrirGuia(); });
+  const guiaCerrar = $('#guia-cerrar');
+  if (guiaCerrar) guiaCerrar.onclick = () => cerrarGuia();
+  const guiaFondo = $('#guia-fondo');
+  if (guiaFondo) guiaFondo.onclick = (ev) => {
+    if (ev.target === guiaFondo) cerrarGuia();
+  };
   document.addEventListener('keydown', manejarAtajos);
   // El jardín cambia de semilla cada lunes y reacciona a los días sin estudiar,
   // aunque la app se quede abierta: se reevalúa al volver a la pestaña y cada hora.
@@ -8281,3 +8300,558 @@ aplicarTemaInicial();
 crearBlocDom();
 enlazarInterfaz();
 cargarSiVale();
+
+/* ---------------------------------------------------------------- guía de inicio */
+
+const GUIA_CLAVE = 'unicalendar-guia-completada';
+const GUIA_OMITIDA = 'unicalendar-guia-omitida';
+const GUIA_PASOS = [
+  { id: 'bienvenida', titulo: 'Bienvenida' },
+  { id: 'nombre', titulo: 'Nombre del calendario' },
+  { id: 'asignaturas', titulo: 'Tus asignaturas' },
+  { id: 'sacar-ical', titulo: 'Cómo sacar tu iCal' },
+  { id: 'pegar-ical', titulo: 'Conectar el horario' },
+  { id: 'plan', titulo: 'Generar tu plan' },
+  { id: 'listo', titulo: 'Todo listo' },
+];
+
+const guia = {
+  abierta: false,
+  paso: 0,
+  direccion: 'delante',
+  fuente: 'campus',
+  resultado: '',
+  resultadoTipo: '',
+  planGenerado: false,
+};
+
+function guiaLeer(clave) {
+  try { return localStorage.getItem(clave) || ''; } catch { return ''; }
+}
+function guiaGuardar(clave, valor) {
+  try { localStorage.setItem(clave, valor); } catch { /* sin almacenamiento */ }
+}
+
+/** Progreso real, leído de los datos del servidor (no de suposiciones). */
+function guiaProgreso() {
+  const c = estado.datos?.config || {};
+  const f = estado.datos?.fuentes || {};
+  return {
+    nombre: Boolean(String(c.institucion || '').trim()),
+    asignaturas: asignaturas().length > 0,
+    ical: Boolean(c.ualUrl || c.googleIcalUrlConfigurada || c.googleIcalUrl
+      || (f.ual && f.ual.usados > 0) || (f.google && f.google.usados > 0)),
+    plan: guia.planGenerado || (estado.datos?.tareas || []).length > 0,
+  };
+}
+
+function guiaHechos() {
+  const p = guiaProgreso();
+  // Un ✓ por paso del recorrido: bienvenida, nombre, asignaturas, iCal explicado,
+  // iCal conectado, plan generado y cierre.
+  return [true, p.nombre, p.asignaturas, p.ical, p.ical, p.plan, true];
+}
+
+function guiaCompletada() {
+  return guiaLeer(GUIA_CLAVE) === '1';
+}
+
+/** Solo se abre sola en una instalación virgen; nunca estorba a quien ya usa la app. */
+function maybeAbrirGuiaInicial() {
+  const fondo = document.querySelector('#guia-fondo');
+  if (!fondo || fondo.tagName !== 'DIV') return;
+  if (guia.abierta || guiaCompletada() || guiaLeer(GUIA_OMITIDA) === '1') return;
+  if (!estado.datos) return;
+  const c = estado.datos.config || {};
+  const virgen = !c.ualUrl && !c.googleIcalUrlConfigurada && !String(c.institucion || '').trim()
+    && asignaturas().length === 0 && (estado.datos.tareas || []).length === 0;
+  if (virgen) abrirGuia(0);
+}
+
+function abrirGuia(paso = 0) {
+  const fondo = $('#guia-fondo');
+  if (!fondo) return;
+  guia.abierta = true;
+  guia.paso = paso;
+  guia.direccion = 'delante';
+  guia.resultado = '';
+  guia.resultadoTipo = '';
+  fondo.hidden = false;
+  document.body.classList.add('guia-abierta');
+  pintarGuia();
+}
+
+function cerrarGuia(omitir = false) {
+  const fondo = $('#guia-fondo');
+  if (fondo) fondo.hidden = true;
+  guia.abierta = false;
+  document.body.classList.remove('guia-abierta');
+  if (omitir) guiaGuardar(GUIA_OMITIDA, '1');
+}
+
+function irGuia(paso) {
+  const destino = Math.max(0, Math.min(GUIA_PASOS.length - 1, paso));
+  guia.direccion = destino >= guia.paso ? 'delante' : 'atras';
+  guia.paso = destino;
+  guia.resultado = '';
+  guia.resultadoTipo = '';
+  pintarGuia();
+}
+
+function guiaNavHtml(hechos) {
+  return GUIA_PASOS.map((p, i) => `
+    <li>
+      <button type="button" class="${guia.paso === i ? 'activo' : ''} ${hechos[i] ? 'hecho' : ''}" data-guia-ir="${i}">
+        <span class="guia-paso-num">${hechos[i] ? '✓' : i + 1}</span><span>${esc(p.titulo)}</span>
+      </button>
+    </li>`).join('');
+}
+
+function pintarGuia() {
+  if (!guia.abierta) return;
+  const paso = GUIA_PASOS[guia.paso];
+  const hechos = guiaHechos();
+  const lista = $('#guia-pasos');
+  if (lista) {
+    lista.innerHTML = guiaNavHtml(hechos);
+    $$('#guia-pasos [data-guia-ir]').forEach((b) => {
+      b.onclick = () => irGuia(Number(b.dataset.guiaIr));
+    });
+  }
+  const contador = $('#guia-contador');
+  if (contador) contador.textContent = `Paso ${guia.paso + 1} de ${GUIA_PASOS.length} · ${paso.titulo}`;
+  const barra = $('#guia-barra-relleno');
+  if (barra) barra.style.width = `${Math.round(((guia.paso + 1) / GUIA_PASOS.length) * 100)}%`;
+
+  const cuerpo = $('#guia-cuerpo');
+  if (cuerpo) {
+    cuerpo.classList.remove('uc-delante', 'uc-atras');
+    void cuerpo.offsetWidth;
+    cuerpo.classList.add(guia.direccion === 'atras' ? 'uc-atras' : 'uc-delante');
+    cuerpo.innerHTML = guiaContenido(paso.id);
+    cuerpo.scrollTop = 0;
+  }
+  const pie = $('#guia-pie');
+  if (pie) {
+    pie.innerHTML = guiaPie(paso.id);
+    guiaEnlazarPie(paso.id);
+  }
+  guiaEnlazarCuerpo(paso.id);
+}
+
+/** Actualiza solo la barra lateral sin borrar lo que el usuario está escribiendo. */
+function pintarGuiaNav() {
+  const hechos = guiaHechos();
+  const lista = $('#guia-pasos');
+  if (!lista) return;
+  lista.innerHTML = guiaNavHtml(hechos);
+  $$('#guia-pasos [data-guia-ir]').forEach((b) => { b.onclick = () => irGuia(Number(b.dataset.guiaIr)); });
+}
+
+function guiaResultadoHtml() {
+  return guia.resultado
+    ? `<div class="guia-${guia.resultadoTipo === 'error' ? 'error' : 'exito'}" id="guia-resultado">${guia.resultado}</div>`
+    : '<div id="guia-resultado"></div>';
+}
+
+function guiaContenido(id) {
+  const c = estado.datos?.config || {};
+  const resultado = guiaResultadoHtml();
+
+  if (id === 'bienvenida') {
+    return `
+      <span class="guia-kicker">✦ Empezamos</span>
+      <h2 class="guia-titulo" id="guia-titulo">Tu calendario, listo en 2 minutos</h2>
+      <p class="guia-lead">
+        Te voy a guiar <strong>paso a paso</strong> para dejar la app funcionando de verdad:
+        ponerle nombre, añadir tus asignaturas, <strong>sacar el enlace iCal de tu universidad</strong>,
+        pegarlo donde toca y generar tu plan de estudio. No hace falta saber nada técnico.
+      </p>
+      <ol class="guia-lista">
+        <li><strong>Nombre y asignaturas</strong> para que las clases se filtren por lo que cursas.</li>
+        <li><strong>Cómo sacar tu iCal</strong> (campus, Google, Outlook o Moodle), con instrucciones concretas.</li>
+        <li><strong>Pegar el enlace y comprobarlo</strong> al momento: verás cuántas clases ha traído.</li>
+        <li><strong>Generar tus tareas automáticas</strong> a partir de esas clases.</li>
+      </ol>
+      <div class="guia-tarjeta" style="margin-top:18px">
+        <h3>🔒 Todo se queda en este ordenador</h3>
+        <p>Sin cuentas, sin nube y sin contraseñas. Tus datos viven en la carpeta <code>data\\</code> de la app y puedes exportar una copia cuando quieras desde Ajustes.</p>
+      </div>`;
+  }
+
+  if (id === 'nombre') {
+    return `
+      <span class="guia-kicker">Paso 2 · Personaliza</span>
+      <h2 class="guia-titulo" id="guia-titulo">¿Cómo quieres llamar a tu calendario?</h2>
+      <p class="guia-lead">Aparecerá debajo del logo en la barra lateral. Puedes poner tu nombre, el de tu carrera o dejarlo genérico: <strong>lo podrás cambiar luego en Ajustes</strong>.</p>
+      <div class="guia-campo">
+        <label for="guia-nombre">Nombre del calendario</label>
+        <input type="text" class="guia-input" id="guia-nombre" maxlength="60" value="${esc(c.institucion || '')}" placeholder="Ej. Mi calendario, 2º DAW, Grado en Informática…">
+      </div>
+      <button type="button" class="btn btn-primario" id="guia-nombre-guardar">Guardar nombre</button>
+      ${resultado}`;
+  }
+
+  if (id === 'asignaturas') {
+    return `
+      <span class="guia-kicker">Paso 3 · Tus materias</span>
+      <h2 class="guia-titulo" id="guia-titulo">Añade tus asignaturas</h2>
+      <p class="guia-lead">La app usa esta lista para filtrar las clases del iCal y organizar tus tareas. Añade las que curses (puedes editarlas después en <strong>Ajustes → Asignaturas</strong>).</p>
+      <div class="guia-tarjeta">
+        <h3>Nueva asignatura</h3>
+        <form id="guia-asig-form">
+          <div class="guia-fila">
+            <div class="guia-campo" style="margin:0"><label for="guia-asig-nombre">Nombre</label><input class="guia-input" id="guia-asig-nombre" required placeholder="Ej. Estructura de Datos"></div>
+            <div class="guia-campo" style="margin:0"><label for="guia-asig-corto">Corto</label><input class="guia-input" id="guia-asig-corto" maxlength="24" placeholder="EDA"></div>
+            <div class="guia-campo" style="margin:0"><label for="guia-asig-semestre">Semestre</label><select class="guia-select" id="guia-asig-semestre"><option value="1">1º</option><option value="2">2º</option></select></div>
+            <div class="guia-campo" style="margin:0"><label for="guia-asig-color">Color</label><input class="guia-input" type="color" id="guia-asig-color" value="#38bdf8" style="padding:4px 6px;height:45px"></div>
+          </div>
+          <button type="submit" class="btn btn-primario" id="guia-asig-anadir" style="margin-top:12px">+ Añadir asignatura</button>
+        </form>
+      </div>
+      <div id="guia-chips" class="guia-chips">${guiaChipsHtml()}</div>
+      ${resultado}`;
+  }
+
+  if (id === 'sacar-ical') {
+    const tabs = [
+      { id: 'campus', nombre: '🏫 Universidad / campus' },
+      { id: 'google', nombre: '📅 Google Calendar' },
+      { id: 'outlook', nombre: '📨 Outlook / 365' },
+      { id: 'moodle', nombre: '🎓 Moodle / aula virtual' },
+    ];
+    return `
+      <span class="guia-kicker">Paso 4 · Lo importante</span>
+      <h2 class="guia-titulo" id="guia-titulo">Cómo sacar tu enlace iCal</h2>
+      <p class="guia-lead">
+        Un <strong>iCal</strong> es un enlace (<code>https://…ics</code>) que publica tu universidad o tu calendario
+        con las clases. La app lo lee sola cada 30 minutos para mantener tu horario al día.
+        Elige de dónde sacas el tuyo:
+      </p>
+      <div class="guia-tabs" id="guia-tabs">
+        ${tabs.map((t) => `<button type="button" class="guia-tab ${guia.fuente === t.id ? 'activo' : ''}" data-guia-fuente="${t.id}">${t.nombre}</button>`).join('')}
+      </div>
+      <div id="guia-instrucciones">${guiaInstruccionesIcal(guia.fuente)}</div>`;
+  }
+
+  if (id === 'pegar-ical') {
+    const googleGuardada = c.googleIcalUrlConfigurada;
+    return `
+      <span class="guia-kicker">Paso 5 · Conectar</span>
+      <h2 class="guia-titulo" id="guia-titulo">Pega tu enlace aquí y pruébalo</h2>
+      <p class="guia-lead">
+        Pega el enlace que copiaste en el paso anterior. Puedes poner <strong>el del campus, el de Google, o los dos</strong>
+        (se suman). Al pulsar «Guardar y comprobar» la app descarga el horario y te dice exactamente cuántas clases ha encontrado.
+      </p>
+      <div class="guia-campo">
+        <label for="guia-ual-url">Horario del campus · URL pública del iCal</label>
+        <input type="text" class="guia-input" id="guia-ual-url" value="${esc(c.ualUrl || '')}" placeholder="https://horario.tu-universidad.es/calendario.ics">
+        <p class="pista">Si te salió <code>webcal://…</code>, no pasa nada: lo convertimos a <code>https://…</code> al guardar.</p>
+      </div>
+      <div class="guia-campo">
+        <label for="guia-google-url">Google Calendar · URL secreta en iCal (opcional)</label>
+        <input type="text" class="guia-input" id="guia-google-url" value="" placeholder="${googleGuardada ? 'Ya hay una URL guardada; déjalo vacío para mantenerla' : 'https://calendar.google.com/calendar/ical/…/basic.ics'}">
+        <p class="pista">${googleGuardada ? 'Ya tienes un enlace de Google guardado. Solo escribe aquí uno nuevo si quieres sustituirlo.' : 'Solo si usas Google: Configuración → Integrar calendarios → URL secreta en iCal.'}</p>
+      </div>
+      <button type="button" class="btn btn-primario" id="guia-probar">Guardar y comprobar ahora</button>
+      ${resultado}
+      <div class="guia-aviso" style="margin-top:16px">
+        <span>💡</span>
+        <div><strong>Si da error:</strong> revisa que el enlace empiece por <code>https://</code>, que no tenga espacios y que sea accesible sin iniciar sesión. Si tu campus exige login, usa el iCal público de Google/Outlook o pide a tu centro el enlace público del horario.</div>
+      </div>`;
+  }
+
+  if (id === 'plan') {
+    const nEventos = (estado.datos?.eventos || []).length;
+    const nTareas = (estado.datos?.tareas || []).length;
+    return `
+      <span class="guia-kicker">Paso 6 · Automático</span>
+      <h2 class="guia-titulo" id="guia-titulo">Genera tu plan de estudio</h2>
+      <p class="guia-lead">
+        Con tus clases y tus asignaturas, la app crea de golpe <strong>tareas de preparación, repasos
+        y recordatorios</strong> para la semana. Todo sale del horario real: nada de tareas inventadas.
+      </p>
+      <div class="guia-tarjeta">
+        <h3>Estado ahora mismo</h3>
+        <p>Clases en el calendario: <strong>${nEventos}</strong> · Tareas: <strong>${nTareas}</strong> · Asignaturas: <strong>${asignaturas().length}</strong></p>
+      </div>
+      <button type="button" class="btn btn-primario" id="guia-generar">✦ Generar mi plan ahora</button>
+      <p class="pista">Las tareas automáticas llevan la etiqueta <span class="chip">auto</span>: puedes borrarlas todas de una vez sin tocar las que apuntes tú.</p>
+      ${resultado}
+      <div class="guia-aviso" style="margin-top:16px">
+        <span>✎</span>
+        <div>También puedes añadir <strong>exámenes y entregas a mano</strong> con el botón <code>+ Añadir</code> o la tecla <code>N</code>: el iCal del campus solo trae clases.</div>
+      </div>`;
+  }
+
+  const p = guiaProgreso();
+  const filas = [
+    { ok: p.nombre, titulo: 'Nombre del calendario', detalle: c.institucion || 'Puedes ponerlo en Ajustes', paso: 1 },
+    { ok: p.asignaturas, titulo: 'Tus asignaturas', detalle: `${asignaturas().length} añadidas`, paso: 2 },
+    { ok: p.ical, titulo: 'Horario iCal conectado', detalle: `${(estado.datos?.eventos || []).length} clases cargadas`, paso: 4 },
+    { ok: p.plan, titulo: 'Plan de estudio', detalle: `${(estado.datos?.tareas || []).length} tareas`, paso: 5 },
+  ];
+  return `
+    <span class="guia-kicker">✦ Último paso</span>
+    <h2 class="guia-titulo" id="guia-titulo">¡Ya está todo listo!</h2>
+    <p class="guia-lead">Esto es lo que has dejado configurado. Si algo te quedó pendiente, puedes tocar su fila para volver a ese paso.</p>
+    <div class="guia-checklist">
+      ${filas.map((x) => `<div class="guia-check ${x.ok ? 'hecho' : ''}" data-guia-ir="${x.paso}" style="cursor:pointer">
+        <span class="guia-check-ico">${x.ok ? '✓' : '·'}</span>
+        <span>${esc(x.titulo)}</span>
+        <small>${esc(x.detalle)}</small>
+      </div>`).join('')}
+    </div>
+    <div class="guia-tarjeta">
+      <h3>¿Y ahora qué?</h3>
+      <p>Abre <strong>Hoy</strong> para ver lo que toca, usa <code>Ctrl + K</code> para buscar al instante y <code>N</code> para apuntar tareas nuevas. Cuando estudies, tu <strong>Jardín</strong> crece semana a semana.</p>
+    </div>
+    <p class="pista">Puedes volver a esta guía cuando quieras desde el botón <strong>? Guía</strong> de la barra lateral.</p>`;
+}
+
+function guiaChipsHtml() {
+  const lista = asignaturas();
+  if (!lista.length) return '<span class="pista">Todavía no hay asignaturas. Añade al menos una para continuar.</span>';
+  return lista.map((a) => `<span class="guia-chip"><i style="background:${esc(a.color)}"></i>${esc(a.nombre)}</span>`).join('');
+}
+
+function guiaInstruccionesIcal(fuente) {
+  if (fuente === 'google') {
+    return `
+      <ol class="guia-lista">
+        <li>Abre <strong>Google Calendar</strong> en el navegador y entra en la configuración de tu calendario de clases: <span class="guia-ruta">⋮ junto al calendario → Configuración e integración → Integrar calendarios</span>.</li>
+        <li>Busca la sección <strong>«URL secreta en iCal»</strong> y pulsa <strong>Copiar dirección del calendario</strong>. Empieza por <code>https://calendar.google.com/calendar/ical/…/basic.ics</code>.</li>
+        <li>Vuelve a esta guía, pulsa <strong>Siguiente</strong> y pégala en el campo <strong>Google Calendar</strong>.</li>
+      </ol>
+      <div class="guia-aviso" style="margin-top:16px"><span>🔒</span><div><strong>Es una URL privada:</strong> cualquiera que la tenga puede ver tu calendario. No la compartas ni la subas a internet; se guarda solo en este equipo.</div></div>`;
+  }
+  if (fuente === 'outlook') {
+    return `
+      <ol class="guia-lista">
+        <li>Entra en <strong>Outlook en la web</strong> y abre tu calendario de clases.</li>
+        <li>Pulsa <strong>… → Compartir → Publicar calendario</strong> (o <em>Conectar calendario → De Outlook a iCal</em>) y elige permiso de <strong>solo lectura</strong>.</li>
+        <li>Copia el enlace <code>https://outlook.office365.com/owa/calendar/…ics</code> y pégalo en el paso siguiente.</li>
+      </ol>
+      <div class="guia-aviso" style="margin-top:16px"><span>⏳</span><div>Algunos enlaces de Outlook caducan: si dejan de entrar clases, vuelve a publicar el calendario y actualiza la URL aquí.</div></div>`;
+  }
+  if (fuente === 'moodle') {
+    return `
+      <ol class="guia-lista">
+        <li>Entra en <strong>Moodle</strong> del centro y ve a <span class="guia-ruta">Calendario → Exportar → iCalendar</span>.</li>
+        <li>Copia la URL que empieza por <code>…/calendar/export_execute.php?…</code> (o descarga el <code>.ics</code> si tu centro solo ofrece archivo).</li>
+        <li>Pégala en el paso siguiente, en <strong>Horario del campus</strong>.</li>
+      </ol>
+      <div class="guia-aviso" style="margin-top:16px"><span>ℹ️</span><div>El iCal de Moodle suele traer <strong>entregas y exámenes</strong>, no el horario de clases. Úsalo como complemento del iCal de tu universidad.</div></div>`;
+  }
+  return `
+    <ol class="guia-lista">
+      <li>Entra en el <strong>portal o campus virtual de tu universidad</strong> con tu cuenta de estudiante.</li>
+      <li>Busca <strong>Horario</strong>, <strong>Calendario</strong> o <strong>Exportar horario</strong>. Casi todos los centros ofrecen un enlace llamado <em>iCal</em>, <em>Feed iCalendar</em> o <em>.ics</em> (a veces con un icono 📅 o ↗).</li>
+      <li>Pulsa <strong>«Copiar enlace»</strong>. Si sale <code>webcal://…</code>, no pasa nada: al pegarlo lo convertimos a <code>https://…</code> automáticamente.</li>
+      <li>Vuelve a esta guía y pégalo en el campo <strong>Horario del campus</strong> del paso siguiente.</li>
+    </ol>
+    <div class="guia-codigo-bloque"><span>Así se ve un enlace válido:</span><code class="guia-codigo">https://horario.tu-universidad.es/calendario/2026-27.ics</code></div>
+    <div class="guia-aviso" style="margin-top:16px"><span>⚠️</span><div>Si el enlace te pide <strong>iniciar sesión</strong> al abrirlo en otro navegador, no funciona aquí: pide a tu centro el enlace <strong>público</strong> del horario o usa el iCal de Google/Outlook de la pestaña de arriba.</div></div>`;
+}
+
+function guiaPie(id) {
+  const atras = guia.paso > 0 ? '<button type="button" class="btn" id="guia-atras">← Atrás</button>' : '';
+  if (id === 'listo') {
+    return `${atras}<span class="espacio"></span><button type="button" class="btn" id="guia-repetir">Repasar desde el principio</button>
+      <button type="button" class="btn btn-primario" id="guia-finalizar">Abrir mi calendario ✦</button>`;
+  }
+  const siguiente = id === 'bienvenida' ? 'Empezar la guía →' : 'Siguiente →';
+  const salto = id === 'bienvenida' ? '<button type="button" class="btn" id="guia-saltar">Ya lo tengo, saltar</button>' : '';
+  return `${atras}<span class="espacio"></span><span class="guia-paso-mini">${salto ? '' : 'Puedes volver luego desde ? Guía'}</span>${salto}
+    <button type="button" class="btn btn-primario" id="guia-siguiente">${siguiente}</button>`;
+}
+
+function guiaEnlazarPie() {
+  const atras = $('#guia-atras');
+  if (atras) atras.onclick = () => irGuia(guia.paso - 1);
+  const sig = $('#guia-siguiente');
+  if (sig) sig.onclick = () => irGuia(guia.paso + 1);
+  const saltar = $('#guia-saltar');
+  if (saltar) saltar.onclick = () => {
+    guiaGuardar(GUIA_CLAVE, '1');
+    cerrarGuia();
+  };
+  const repetir = $('#guia-repetir');
+  if (repetir) repetir.onclick = () => irGuia(0);
+  const fin = $('#guia-finalizar');
+  if (fin) fin.onclick = () => {
+    guiaGuardar(GUIA_CLAVE, '1');
+    cerrarGuia();
+    estado.vista = 'hoy';
+    pintar();
+    aviso('¡Todo listo! Ya puedes usar tu calendario', 'bien');
+  };
+}
+
+function guiaMostrarResultado() {
+  const caja = $('#guia-resultado');
+  if (!caja) return;
+  caja.className = `guia-${guia.resultadoTipo === 'error' ? 'error' : 'exito'}`;
+  caja.innerHTML = guia.resultado;
+}
+
+function guiaEnlazarCuerpo(id) {
+  $$('.guia-check[data-guia-ir]').forEach((b) => { b.onclick = () => irGuia(Number(b.dataset.guiaIr)); });
+
+  if (id === 'sacar-ical') {
+    $$('#guia-tabs [data-guia-fuente]').forEach((b) => {
+      b.onclick = () => {
+        guia.fuente = b.dataset.guiaFuente;
+        $$('#guia-tabs .guia-tab').forEach((x) => x.classList.toggle('activo', x === b));
+        const ins = $('#guia-instrucciones');
+        if (ins) {
+          ins.classList.remove('uc-delante');
+          void ins.offsetWidth;
+          ins.classList.add('uc-delante');
+          ins.innerHTML = guiaInstruccionesIcal(guia.fuente);
+        }
+      };
+    });
+  }
+
+  if (id === 'nombre') {
+    const btn = $('#guia-nombre-guardar');
+    if (btn) btn.onclick = async () => {
+      const valor = ($('#guia-nombre').value || '').trim();
+      if (!valor) {
+        guia.resultado = '<strong>⚠️</strong> Escribe un nombre para guardarlo.';
+        guia.resultadoTipo = 'error';
+        guiaMostrarResultado();
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Guardando…';
+      try {
+        await api('/api/config', { method: 'PUT', cuerpo: { institucion: valor } });
+        await cargar(true);
+        guia.resultado = `<strong>✓ Nombre guardado:</strong> «${esc(valor)}». Ya puedes verlo en la barra lateral.`;
+        guia.resultadoTipo = 'exito';
+        guiaMostrarResultado();
+        pintarGuiaNav();
+      } catch (error) {
+        guia.resultado = `<strong>⚠️ No se pudo guardar:</strong> ${esc(error.message)}`;
+        guia.resultadoTipo = 'error';
+        guiaMostrarResultado();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Guardar nombre';
+      }
+    };
+  }
+
+  if (id === 'asignaturas') {
+    const form = $('#guia-asig-form');
+    if (form) form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const nombre = ($('#guia-asig-nombre').value || '').trim();
+      if (!nombre) return;
+      const btn = $('#guia-asig-anadir');
+      btn.disabled = true;
+      try {
+        await api('/api/asignaturas', {
+          method: 'POST',
+          cuerpo: {
+            nombre,
+            corto: ($('#guia-asig-corto').value || '').trim(),
+            semestre: $('#guia-asig-semestre').value,
+            color: $('#guia-asig-color').value,
+          },
+        });
+        await cargar(true);
+        guia.resultado = `<strong>✓ Añadida «${esc(nombre)}».</strong> Puedes seguir añadiendo o pasar al siguiente paso.`;
+        guia.resultadoTipo = 'exito';
+        const chips = $('#guia-chips');
+        if (chips) chips.innerHTML = guiaChipsHtml();
+        $('#guia-asig-nombre').value = '';
+        $('#guia-asig-corto').value = '';
+        guiaMostrarResultado();
+        pintarGuiaNav();
+      } catch (error) {
+        guia.resultado = `<strong>⚠️ No se pudo añadir:</strong> ${esc(error.message)}`;
+        guia.resultadoTipo = 'error';
+        guiaMostrarResultado();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+
+  if (id === 'pegar-ical') {
+    const btn = $('#guia-probar');
+    if (btn) btn.onclick = async () => {
+      const normalizar = (s) => String(s || '').trim().replace(/^webcal:\/\//i, 'https://');
+      const ualUrl = normalizar($('#guia-ual-url')?.value);
+      const googleUrl = normalizar($('#guia-google-url')?.value);
+      if (!ualUrl && !googleUrl) {
+        guia.resultado = '<strong>⚠️</strong> Pega al menos un enlace iCal (del campus o de Google) para poder comprobarlo.';
+        guia.resultadoTipo = 'error';
+        guiaMostrarResultado();
+        return;
+      }
+      const cuerpo = {};
+      if (ualUrl) cuerpo.ualUrl = ualUrl;
+      if (googleUrl && !googleUrl.includes('•')) cuerpo.googleIcalUrl = googleUrl;
+      btn.disabled = true;
+      btn.textContent = 'Descargando horario…';
+      try {
+        await api('/api/config', { method: 'PUT', cuerpo });
+        const r = await api('/api/refrescar', { method: 'POST' });
+        await cargar(true);
+        const f = r.fuentes || {};
+        const partes = [];
+        if (f.ual) {
+          partes.push(f.ual.ok
+            ? `Campus: <strong>${f.ual.usados ?? 0} clases</strong>${f.ual.sinConfigurar ? ' (sin configurar)' : ''}`
+            : `Campus: <strong>error</strong> — ${esc(f.ual.error || 'no se pudo descargar')}`);
+        }
+        if (f.google) {
+          partes.push(f.google.ok
+            ? `Google: <strong>${f.google.usados ?? 0} eventos</strong>${f.google.sinConfigurar ? ' (sin configurar)' : ''}`
+            : `Google: <strong>error</strong> — ${esc(f.google.error || 'no se pudo descargar')}`);
+        }
+        const fallo = (f.ual && f.ual.ok === false) || (f.google && f.google.ok === false) || !r.eventos.length;
+        guia.resultado = `<strong>${fallo ? '⚠️ Revisa el enlace' : '✓ Horario conectado'}:</strong> ${r.eventos.length} eventos en total. ${partes.join(' · ')}.`;
+        guia.resultadoTipo = fallo ? 'error' : 'exito';
+        guiaMostrarResultado();
+        pintarGuiaNav();
+      } catch (error) {
+        guia.resultado = `<strong>⚠️ No se pudo guardar:</strong> ${esc(error.message)}`;
+        guia.resultadoTipo = 'error';
+        guiaMostrarResultado();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Guardar y comprobar ahora';
+      }
+    };
+  }
+
+  if (id === 'plan') {
+    const btn = $('#guia-generar');
+    if (btn) btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = 'Generando…';
+      try {
+        const r = await api('/api/semilla', { method: 'POST', cuerpo: {} });
+        await cargar(true);
+        guia.planGenerado = true;
+        guia.resultado = `<strong>✓ Plan listo:</strong> ${r.creadas || 0} tareas automáticas creadas a partir de tu horario. Las verás en Hoy y en el Calendario.`;
+        guia.resultadoTipo = 'exito';
+        guiaMostrarResultado();
+        pintarGuiaNav();
+      } catch (error) {
+        guia.resultado = `<strong>⚠️ No se pudo generar:</strong> ${esc(error.message)}`;
+        guia.resultadoTipo = 'error';
+        guiaMostrarResultado();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '✦ Generar mi plan ahora';
+      }
+    };
+  }
+}
+

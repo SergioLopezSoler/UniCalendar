@@ -24,7 +24,7 @@ internal sealed class MainForm : Form
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private Process? _server;
     private int _port;
-    private static readonly string VersionApp = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.4.1";
+    private static readonly string VersionApp = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.4.2";
 
     public MainForm()
     {

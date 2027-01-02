@@ -40,6 +40,7 @@
           <strong>UniCalendario</strong>
           <small id="marca-sub">Tu calendario</small>
         </div>
+        <button type="button" class="btn-guia-movil" data-abrir-guia title="Abrir la guía de inicio" aria-label="Abrir la guía de inicio">?</button>
         <button type="button" class="btn-tema-rapido" id="btn-tema-rapido" title="Cambiar entre modo claro y oscuro" aria-label="Cambiar tema claro u oscuro">
           <svg class="ico-sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <svg class="ico-luna" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -78,6 +79,7 @@
         <button class="btn-lateral-ico" id="btn-enfoque" title="Temporizador de concentración" aria-label="Enfoque"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 3h6"/></svg><span>Enfoque</span></button>
         <button class="btn-lateral-ico btn-refrescar" id="btn-refrescar" title="Volver a descargar el horario y Google Calendar" aria-label="Refrescar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>Sincr.</span></button>
       </div>
+      <button type="button" class="btn-guia" data-abrir-guia title="Abre la guía paso a paso para configurar tu calendario"><span class="guia-punto"></span>? Guía de inicio</button>
       <small class="estado-fuente" id="estado-fuente"></small>
     </div>
   </aside>
@@ -126,6 +128,43 @@
       <span class="espacio"></span>
       <button type="button" class="btn" id="confirm-no">Cancelar</button>
       <button type="button" class="btn btn-peligro" id="confirm-si">Sí, para siempre</button>
+    </div>
+  </div>
+</div>
+
+<div class="guia-fondo" id="guia-fondo" hidden>
+  <div class="guia" role="dialog" aria-modal="true" aria-labelledby="guia-titulo">
+    <div class="guia-lado">
+      <div class="guia-marca">
+        <svg class="logo-uc" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="uc-grad-guia" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffffff"/>
+              <stop offset="100%" stop-color="#dbeafe"/>
+            </linearGradient>
+          </defs>
+          <rect x="3" y="5" width="34" height="32" rx="10" fill="url(#uc-grad-guia)" fill-opacity="0.22" stroke="#ffffff" stroke-opacity="0.5"/>
+          <rect x="11" y="2" width="3.5" height="7" rx="1.75" fill="#ffffff" fill-opacity="0.92"/>
+          <rect x="25.5" y="2" width="3.5" height="7" rx="1.75" fill="#ffffff" fill-opacity="0.92"/>
+          <rect x="7.5" y="13.5" width="25" height="19" rx="5.5" fill="#ffffff" fill-opacity="0.95"/>
+          <path d="M20 17.2l1.35 3.15 3.4.35-2.55 2.25.75 3.35L20 24.55l-2.95 1.75.75-3.35-2.55-2.25 3.4-.35L20 17.2z" fill="var(--acento-2, #3b82f6)"/>
+        </svg>
+        <span>UniCalendario</span>
+      </div>
+      <p class="guia-lado-kicker">GUÍA DE INICIO</p>
+      <h2 class="guia-lado-titulo">De cero a tu horario completo, sin perderse</h2>
+      <p class="guia-lado-sub">Sigue los pasos a tu ritmo. Cada cambio se guarda al momento y puedes volver a esta guía cuando quieras.</p>
+      <ol class="guia-pasos" id="guia-pasos"></ol>
+      <div class="guia-lado-pie">100 % local · Sin cuentas ni nube · Tus datos se quedan en este equipo</div>
+    </div>
+    <div class="guia-principal">
+      <div class="guia-barra"><div class="guia-barra-relleno" id="guia-barra-relleno"></div></div>
+      <div class="guia-cabecera">
+        <span id="guia-contador"></span>
+        <button type="button" class="guia-cerrar" id="guia-cerrar" title="Cerrar guía" aria-label="Cerrar guía">×</button>
+      </div>
+      <div class="guia-cuerpo" id="guia-cuerpo"></div>
+      <div class="guia-pie" id="guia-pie"></div>
     </div>
   </div>
 </div>
