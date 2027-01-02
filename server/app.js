@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { version: VERSION_APP } = require('../package.json');
 const { Store, TIPOS_TAREA, calcularProgreso } = require('./store');
 const feeds = require('./feeds');
 const { construirSemilla, construirEstudioExamen } = require('./semilla');
@@ -392,7 +393,7 @@ function crearServidor({ dirRaiz, dirDatos, dirPublic: dirPublicOpt, dirCache, l
 
       // --- salud -----------------------------------------------------------
       if (ruta === '/api/salud' && metodo === 'GET') {
-        responderJson(res, 200, { ok: true, pid: process.pid, puerto: config.puerto });
+        responderJson(res, 200, { ok: true, pid: process.pid, puerto: config.puerto, version: VERSION_APP });
         return;
       }
 

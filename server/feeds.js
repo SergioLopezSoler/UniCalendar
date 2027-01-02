@@ -69,6 +69,10 @@ function cargarConfig(rutaConfig) {
   }
   const base = configPorDefecto();
   const mezclado = { ...base, ...(config || {}) };
+  const puertoEntorno = Number(process.env.UNICALENDER_PUERTO);
+  if (Number.isInteger(puertoEntorno) && puertoEntorno > 0 && puertoEntorno < 65536) {
+    mezclado.puerto = puertoEntorno;
+  }
   if (!Array.isArray(mezclado.asignaturas) || mezclado.asignaturas.length === 0) {
     mezclado.asignaturas = base.asignaturas;
   }

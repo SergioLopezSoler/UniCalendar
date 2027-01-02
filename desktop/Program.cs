@@ -1,6 +1,8 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -21,7 +23,8 @@ internal sealed class MainForm : Form
 {
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private Process? _server;
-    private readonly int _port;
+    private int _port;
+    private static readonly string VersionApp = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.4.1";
 
     public MainForm()
     {
@@ -58,6 +61,12 @@ internal sealed class MainForm : Form
 
             if (!await ServidorSaludableAsync())
             {
+                // No reutilizar un servidor ajeno que escuche en el mismo puerto:
+                // puede ser otra instalacion o una version anterior con otros datos.
+                if (await HayAlgoEnPuertoAsync(_port))
+                {
+                    _port = BuscarPuertoLibre(_port);
+                }
                 IniciarServidor(serverExe);
                 bool listo = await EsperarServidorAsync(TimeSpan.FromSeconds(20));
                 if (!listo)
@@ -183,7 +192,35 @@ internal sealed class MainForm : Form
             WorkingDirectory = AppContext.BaseDirectory,
         };
         psi.Environment["UNICALENDER_DATA_DIR"] = DirDatos();
+        psi.Environment["UNICALENDER_PUERTO"] = _port.ToString();
         _server = Process.Start(psi);
+    }
+
+    private static async Task<bool> HayAlgoEnPuertoAsync(int puerto)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(900) };
+            using var resp = await http.GetAsync($"http://127.0.0.1:{puerto}/api/salud");
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static int BuscarPuertoLibre(int desde)
+    {
+        for (int p = desde + 1; p <= Math.Min(desde + 50, 65535); p++)
+        {
+            try
+            {
+                var listener = new TcpListener(IPAddress.Loopback, p);
+                listener.Start();
+                listener.Stop();
+                return p;
+            }
+            catch (SocketException) { /* ocupado: probar el siguiente */ }
+        }
+        throw new InvalidOperationException("No se encontró un puerto libre para el servidor local.");
     }
 
     private async Task<bool> ServidorSaludableAsync()
@@ -192,7 +229,11 @@ internal sealed class MainForm : Form
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(900) };
             var resp = await http.GetAsync($"http://127.0.0.1:{_port}/api/salud");
-            return resp.IsSuccessStatusCode;
+            if (!resp.IsSuccessStatusCode) return false;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            return doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+                && doc.RootElement.TryGetProperty("version", out var version)
+                && version.GetString() == VersionApp;
         }
         catch { return false; }
     }
